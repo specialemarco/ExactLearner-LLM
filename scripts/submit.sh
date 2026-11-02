@@ -17,7 +17,8 @@
 #   eval=baris|none             evaluation after the loop; default off for sampler=pac
 #   cache=shared|fresh|<path>   fresh: a new cache file for this job
 #   sampler=unweighted|weighted|pac
-#   budget=global|per-round
+#   budget=global|per-round|paclo   paclo: upstream's growing q_i per equivalence query
+#   maxsamples=0|N              stop after N candidates in total, whatever the budget
 #   resume=false|true           continue from the previous job's checkpoint
 #   seed=N                      sampler seed, for whichever sampler runs
 #   repeats=N                   N jobs with seeds seed..seed+N-1
@@ -51,7 +52,9 @@ for arg in "$@"; do
     eval=none)                      export EXACTLEARNER_EVAL=false ;;
     cache=shared)                   ;;
     cache=?*)                       export EXACTLEARNER_CACHE="$value" ;;   # the job names a fresh one
-    budget=global|budget=per-round) export EXACTLEARNER_BUDGET_MODE="$value" ;;
+    budget=global|budget=per-round|budget=paclo) export EXACTLEARNER_BUDGET_MODE="$value" ;;
+    maxsamples=*)                   [[ "$value" =~ ^[0-9]+$ ]] || die "maxsamples=$value is not a whole number"
+                                    export EXACTLEARNER_MAX_SAMPLES="$value" ;;
     resume=true|resume=false)       export EXACTLEARNER_RESUME="$value" ;;
     sampler=weighted|sampler=unweighted|sampler=pac) export EXACTLEARNER_SAMPLER="$value" ;;
     seed=*)                         export EXACTLEARNER_SEED="$value" ;;
@@ -60,6 +63,9 @@ for arg in "$@"; do
     *) die "bad parameter: $arg" ;;
   esac
 done
+
+BUDGET="${EXACTLEARNER_BUDGET_MODE:-global}"
+MAX_SAMPLES="${EXACTLEARNER_MAX_SAMPLES:-0}"
 
 #------------------------- Load the Experiment and Model Settings --------------------
 
@@ -92,6 +98,13 @@ ARM="${EXACTLEARNER_SAMPLER}_precomp"
 if [[ "$EXACTLEARNER_PRECOMP" == false ]]; then
   ARM="${EXACTLEARNER_SAMPLER}_noprecomp"
 fi
+# A non-default budget or cap is a third part, e.g.
+# unweighted_noprecomp_paclo-cap5000, so those runs neither share a
+# folder with the paper's arms nor overwrite their results files.
+VARIANT=""
+case "$BUDGET" in per-round) VARIANT+="-perround" ;; paclo) VARIANT+="-paclo" ;; esac
+[[ "$MAX_SAMPLES" -gt 0 ]] && VARIANT+="-cap$MAX_SAMPLES"
+[[ -n "$VARIANT" ]] && ARM="${ARM}_${VARIANT#-}"
 
 #------------------------- Epsilon Tag -----------------------------------------------
 

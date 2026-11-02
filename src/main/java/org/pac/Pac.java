@@ -48,10 +48,14 @@ public class Pac {
     // against the current hypothesis, which is a strictly stronger claim and
     // is not guaranteed to be reachable. See MEETING-2026-08-18.md section 8.
     //
-    // providedSamples keeps counting globally in both modes: it is what the
-    // resume checkpoint stores (LaunchLearner.RunState) and what the
-    // statistics divide by.
-    public enum BudgetMode { GLOBAL, PER_ROUND }
+    // PACLO: upstream's growing per-round budget, q_i = callsToSamplingOracle(i)
+    // for equivalence query i (paclo LearningFrameworkSubsumption.approximation()).
+    // Small: 29 at i=1, 110 at i=100 for epsilon=0.1, delta=0.1.
+    //
+    // providedSamples keeps counting globally in every mode: it is what the
+    // resume checkpoint stores (LaunchLearner.RunState), what the statistics
+    // divide by, and what the sample cap below limits.
+    public enum BudgetMode { GLOBAL, PER_ROUND, PACLO }
 
     /** Selects the mode. Unset or unrecognised means GLOBAL. */
     public static final String BUDGET_MODE_ENV = "EXACTLEARNER_BUDGET_MODE";
@@ -69,6 +73,10 @@ public class Pac {
     // rather than making that a second change later.
     private int round = 0;
 
+    // Hard limit on candidates examined over the whole run, in every mode, so a
+    // probing run under PER_ROUND or PACLO cannot run until walltime. 0 = none.
+    private long sampleCap = 0L;
+
     public static BudgetMode budgetModeFromEnv() {
         String raw = System.getenv(BUDGET_MODE_ENV);
         if (raw == null || raw.isBlank()) {
@@ -78,9 +86,10 @@ public class Pac {
         return switch (value) {
             case "global" -> BudgetMode.GLOBAL;
             case "per-round", "perround", "round" -> BudgetMode.PER_ROUND;
+            case "paclo" -> BudgetMode.PACLO;
             default -> {
                 System.out.println("Ignoring " + BUDGET_MODE_ENV + "=" + raw
-                        + " (expected \"global\" or \"per-round\"), using global");
+                        + " (expected \"global\", \"per-round\" or \"paclo\"), using global");
                 yield BudgetMode.GLOBAL;
             }
         };
@@ -94,14 +103,56 @@ public class Pac {
         return budgetMode;
     }
 
+    /** The sample cap, from this variable; unset or 0 means none. */
+    public static final String SAMPLE_CAP_ENV = "EXACTLEARNER_MAX_SAMPLES";
+
+    public static long sampleCapFromEnv() {
+        String raw = System.getenv(SAMPLE_CAP_ENV);
+        if (raw == null || raw.isBlank()) {
+            return 0L;
+        }
+        try {
+            return Math.max(Long.parseLong(raw.trim()), 0L);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(SAMPLE_CAP_ENV + "=" + raw + " is not a whole number");
+        }
+    }
+
+    public void setSampleCap(long cap) {
+        this.sampleCap = Math.max(cap, 0L);
+    }
+
+    public long getSampleCap() {
+        return sampleCap;
+    }
+
+    /** True once the run has examined as many candidates as the cap allows. */
+    public boolean sampleCapReached() {
+        return sampleCap > 0 && providedSamples >= sampleCap;
+    }
+
     /**
-     * Opens a new equivalence-query round. Under PER_ROUND this hands back a
-     * full budget; under GLOBAL it only advances the round index, leaving the
-     * one shared pot alone.
+     * Opens a new equivalence-query round. Under PER_ROUND and PACLO this hands
+     * back a full budget; under GLOBAL it only advances the round index, leaving
+     * the one shared pot alone.
      */
     public void startRound() {
         round++;
         roundSamples = 0L;
+    }
+
+    /**
+     * Repeats the current round with a fresh budget of the same size, for
+     * paclo's single retry after a sampler refresh. The round index stays, so
+     * under PACLO the retry gets the same q_i, as upstream's does.
+     */
+    public void restartRound() {
+        roundSamples = 0L;
+    }
+
+    /** For resume: the next startRound() then opens round `completed + 1`. */
+    public void restoreRound(int completed) {
+        round = Math.max(completed, 0);
     }
 
     public int getRound() {
@@ -112,19 +163,25 @@ public class Pac {
         return roundSamples;
     }
 
+    /** The size of the budget in force: the run's pot, or this round's. */
+    public long getBudgetSize() {
+        return budgetMode == BudgetMode.PACLO ? callsToSamplingOracle(Math.max(round, 1)) : numberOfSamples;
+    }
+
     /** Candidates examined against the budget currently in force. */
     public long getBudgetUsed() {
-        return budgetMode == BudgetMode.PER_ROUND ? roundSamples : providedSamples;
+        return budgetMode == BudgetMode.GLOBAL ? providedSamples : roundSamples;
     }
 
     /** Whether one more candidate may be examined. */
     public boolean hasBudgetLeft() {
-        return getBudgetUsed() < numberOfSamples;
+        return getBudgetUsed() < getBudgetSize() && !sampleCapReached();
     }
 
-    /** How many more may be examined before the budget in force runs out. */
+    /** How many more may be examined before the budget in force, or the cap, runs out. */
     public long getRemainingSamples() {
-        return Math.max(numberOfSamples - getBudgetUsed(), 0L);
+        long remaining = Math.max(getBudgetSize() - getBudgetUsed(), 0L);
+        return sampleCap > 0 ? Math.min(remaining, Math.max(sampleCap - providedSamples, 0L)) : remaining;
     }
 
     public Pac(Set<OWLClass> classes, Set<OWLObjectProperty> objectProperties, Double epsilon, Double delta, Integer hypothesisSize, int seed) {
@@ -256,6 +313,7 @@ public class Pac {
         }
         lastProgressAt = now;
         System.out.println("PAC progress: sample " + providedSamples + "/" + numberOfSamples
+                + (budgetMode == BudgetMode.GLOBAL ? "" : ", round " + round + ": " + roundSamples + "/" + getBudgetSize())
                 + " wall=" + java.time.LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
         System.out.println();   // set apart, like a counterexample block
     }
@@ -279,20 +337,14 @@ public class Pac {
      * Grows with i (the round/equivalence-query index), unlike the flat
      * Occam-bound numberOfSamples computed once in the constructor above.
      *
-     * CURRENTLY UNREFERENCED -- BudgetMode has no PER_ROUND_GROWING value. It
-     * would be one enum constant plus one branch in hasBudgetLeft(), reading
-     * callsToSamplingOracle(getRound()) instead of numberOfSamples, now that
-     * startRound() maintains the round index.
+     * The budget of BudgetMode.PACLO. Marcos's branch
+     * paclo-stopping-condition-experiment found no counterexamples with it at
+     * a measured ~1/275 hit rate; Mistral's is 1 in 260-1,700 (logs, 2026-10-05).
      *
-     * The A-induced loop was switched to this budget on
-     * branch paclo-stopping-condition-experiment and switched back to the flat
-     * Occam bound on debug-verify-v2, because the growing budget starts far too
-     * small (q_1 = 14) to find a counterexample at the observed hit rate. Kept
-     * here as the ported reference implementation of Eq. 1 for the stopping-
-     * condition work; delete it if that line of work is abandoned.
+     * i*(i+1) in double: as an int it overflows past i = 46,340.
      */
     public int callsToSamplingOracle(int i) {
-        return (int) Math.ceil(Math.log(delta / (i * (i + 1))) / Math.log(1 - epsilon));
+        return (int) Math.ceil(Math.log(delta / ((double) i * (i + 1))) / Math.log(1 - epsilon));
     }
 
     /**

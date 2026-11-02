@@ -165,7 +165,8 @@ Everything after the config is `name=value`, in any order, all optional:
 | `eval=baris\|none` | Macro/Micro Precision/Recall after the loop |
 | `cache=shared\|fresh\|<path>` | query cache; `fresh` gives the job its own file |
 | `sampler=unweighted\|weighted\|pac` | where the loop's candidate axioms come from (default `unweighted`) |
-| `budget=global\|per-round` | how the PAC sample budget is spent |
+| `budget=global\|per-round\|paclo` | how the PAC sample budget is spent: one pot per run, a full Occam bound per equivalence query, or paclo's growing qᵢ per query |
+| `maxsamples=N` | stop after N candidates in total, whatever the budget; for probing runs |
 | `resume=true\|false` | continue from the previous job's checkpoint (default off) |
 | `seed=N` `pacseed=N` | A-induced sampler seed, uniform PAC sampler seed |
 | `repeats=N` | submit N jobs, seeds `seed`..`seed+N-1`, for a confidence interval |

@@ -774,6 +774,8 @@ public class LaunchLLMLearner extends LaunchLearner {
             return 0;
         }
         pac.restoreProvidedSamples(resumedState.providedSamples);
+        // Round i follows counterexample i-1, which PACLO's q_i depends on.
+        pac.restoreRound(resumedState.counterExamples);
         restoreSamplerPosition(resumedState.samplerDraws);
         // setup() builds a fresh Metrics for every job, so without this the
         // statistics file of a resumed run counts only that job's own queries.
@@ -839,12 +841,24 @@ public class LaunchLLMLearner extends LaunchLearner {
         }
         Pac pac = new Pac(parser.getClasses().get(), parser.getObjectProperties(), epsilon, delta, hypothesisSize, seed);
         pac.setBudgetMode(Pac.budgetModeFromEnv());
+        pac.setSampleCap(Pac.sampleCapFromEnv());
         System.out.println("  PAC seed = " + seed + " (" + SEED_ENV + ")");
         long totalPacSamples = pac.getNumberOfSamples();
-        System.out.println("  PAC sample budget (numberOfSamples) = " + totalPacSamples
-                + " per " + (pac.getBudgetMode() == Pac.BudgetMode.PER_ROUND ? "equivalence query" : "run")
-                + " (" + Pac.BUDGET_MODE_ENV + "=" + pac.getBudgetMode() + ")");
-        if (pac.getBudgetMode() == Pac.BudgetMode.PER_ROUND) {
+        if (pac.getBudgetMode() == Pac.BudgetMode.PACLO) {
+            System.out.println("  PAC sample budget = paclo q_i per equivalence query i: q_1 = "
+                    + pac.callsToSamplingOracle(1) + ", q_10 = " + pac.callsToSamplingOracle(10)
+                    + ", q_100 = " + pac.callsToSamplingOracle(100)
+                    + " (" + Pac.BUDGET_MODE_ENV + "=" + pac.getBudgetMode() + ")");
+        } else {
+            System.out.println("  PAC sample budget (numberOfSamples) = " + totalPacSamples
+                    + " per " + (pac.getBudgetMode() == Pac.BudgetMode.PER_ROUND ? "equivalence query" : "run")
+                    + " (" + Pac.BUDGET_MODE_ENV + "=" + pac.getBudgetMode() + ")");
+        }
+        if (pac.getSampleCap() > 0) {
+            System.out.println("  SAMPLE CAP: the run stops after " + pac.getSampleCap()
+                    + " candidates in total, whatever the budget (" + Pac.SAMPLE_CAP_ENV + ")");
+        }
+        if (pac.getBudgetMode() != Pac.BudgetMode.GLOBAL) {
             // Said out loud because it changes what a run means, not how fast
             // it gets there: under PER_ROUND the loop stops only once a full
             // fresh budget of candidates has failed against the hypothesis as
@@ -873,7 +887,12 @@ public class LaunchLLMLearner extends LaunchLearner {
             long searchStart = System.currentTimeMillis();
             long samplesBefore = (long) pac.getNumberOfProvidedSamples();
             counterExample = getCounterExample(pac);
+
             if (counterExample == null) {
+                if (pac.sampleCapReached()) {
+                    System.out.println("Sample cap reached (" + pac.getSampleCap() + " candidates, "
+                            + Pac.SAMPLE_CAP_ENV + "), stopping.");
+                }
                 System.out.println("No counterexample found, closing...");
                 break;
             }
