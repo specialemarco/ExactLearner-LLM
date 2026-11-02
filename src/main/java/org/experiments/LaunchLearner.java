@@ -10,6 +10,7 @@ import org.exactlearner.utils.Metrics;
 import org.pac.Pac;
 import org.utility.PacloDataset;
 import org.semanticweb.owlapi.apibinding.OWLManager;
+import org.semanticweb.owlapi.formats.FunctionalSyntaxDocumentFormat;
 import org.semanticweb.owlapi.formats.ManchesterSyntaxDocumentFormat;
 import org.semanticweb.owlapi.io.OWLObjectRenderer;
 import org.semanticweb.owlapi.model.*;
@@ -255,6 +256,7 @@ public abstract class LaunchLearner {
 
     void saveTargetOntology() throws OWLOntologyStorageException, IOException {
         OWLDocumentFormat format = myManager.getOntologyFormat(groundTruthOntology);
+        // Manchester on purpose: computeConceptAndRoleNumbers() reads its Class: lines.
         ManchesterSyntaxDocumentFormat manSyntaxFormat = new ManchesterSyntaxDocumentFormat();
         if (format.isPrefixOWLDocumentFormat()) {
             manSyntaxFormat.copyPrefixesFrom(format.asPrefixOWLDocumentFormat());
@@ -650,11 +652,13 @@ public abstract class LaunchLearner {
         }
         try {
             OWLDocumentFormat format = myManager.getOntologyFormat(hypothesisOntology);
-            ManchesterSyntaxDocumentFormat manSyntaxFormat = new ManchesterSyntaxDocumentFormat();
+            // Not Manchester: its writer silently drops GCIs (A and B SubClassOf C), most
+            // A-induced counterexamples, so a resume restarted from a fraction of H.
+            FunctionalSyntaxDocumentFormat fssFormat = new FunctionalSyntaxDocumentFormat();
             if (format != null && format.isPrefixOWLDocumentFormat()) {
-                manSyntaxFormat.clear();
+                fssFormat.clear();
             }
-            myManager.saveOntology(hypothesisOntology, manSyntaxFormat, IRI.create(hypoFile.toURI()));
+            myManager.saveOntology(hypothesisOntology, fssFormat, IRI.create(hypoFile.toURI()));
 
             // Also keep a numbered copy. hypoFile is what the rest of the run
             // reads, so it has to keep being overwritten; but overwriting was
@@ -664,7 +668,7 @@ public abstract class LaunchLearner {
             // read off the sequence.
             File trajectory = trajectoryFile(counterExampleNumber);
             if (trajectory != null) {
-                myManager.saveOntology(hypothesisOntology, manSyntaxFormat, IRI.create(trajectory.toURI()));
+                myManager.saveOntology(hypothesisOntology, fssFormat, IRI.create(trajectory.toURI()));
             }
 
             // Written after the hypothesis, never before: a state file ahead of
@@ -691,12 +695,12 @@ public abstract class LaunchLearner {
         //learner.minimiseHypothesis(elQueryEngineForH, hypothesisOntology);
         addLabelsHypothesisOntology();
         OWLDocumentFormat format = myManager.getOntologyFormat(ontology);
-        ManchesterSyntaxDocumentFormat manSyntaxFormat = new ManchesterSyntaxDocumentFormat();
+        FunctionalSyntaxDocumentFormat fssFormat = new FunctionalSyntaxDocumentFormat();
         if (format.isPrefixOWLDocumentFormat()) {
             // need to remove prefixes
-            manSyntaxFormat.clear();
+            fssFormat.clear();
         }
-        myManager.saveOntology(ontology, manSyntaxFormat, IRI.create(file.toURI()));
+        myManager.saveOntology(ontology, fssFormat, IRI.create(file.toURI()));
     }
 
     protected void addLabelsHypothesisOntology() {
