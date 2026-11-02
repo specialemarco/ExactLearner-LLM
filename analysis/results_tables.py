@@ -6,7 +6,7 @@ Baseline logs: logs/baselines/<name>.log, from org.experiments.EvaluateEmptyTBox
 
 Entry points, in notebook order: load, read_baseline, precomputation_latex,
 precomp_disagreement, precomp_comparison_latex, eps_column_latex,
-model_comparison_latex, show.
+model_comparison_latex, load_budget, budget_latex, load_reasoner, reasoner_oracle_latex, show.
 """
 
 import base64, glob, re, statistics, subprocess, tempfile
@@ -38,6 +38,10 @@ FOLDER_BASESET = {"class_names": "C1", "class_names_exists_thing": "C2",
 
 # Job id -> why its run is left out of every table. Kept here, not by deleting the
 # log, which the next `scripts/sync.sh olivia pull` would bring back.
+PAPER_SEEDS = range(0, 11)
+# Seeds 11-13 are the budget experiment's (section 5 of the notebook).
+BUDGET_SEEDS = (11, 12, 13)
+
 EXCLUDED_JOBS = {
     "2424865": "deepseekQwen-1.5b C1 seed 0 on the warm shared cache; rerun cold as 2426157",
 }
@@ -75,17 +79,29 @@ def parse(path):
     """One run's log as a row of figures."""
     text = open(path, errors="replace").read()
     model, arm, folder = Path(path).parent.parts[-3:]
-    sampler, precomp = arm.split("_")
+    # A third part names a non-default budget, refresh or cap (submit.sh), e.g. paclo-refreshfail.
+    sampler, precomp, *variant = arm.split("_")
     baseset, prompt = folder.split("-", 1)
     eps = re.search(r"^epsilon = ([\d.]+)", text, re.M)
+    # Older logs print delta only in the PAC-SIZE-DEBUG line.
+    delta = re.search(r"^epsilon = [\d.]+, delta = ([\d.]+)|^PAC-SIZE-DEBUG:.* delta=([\d.]+)", text, re.M)
+    seed = re.search(r"^\s*PAC seed = (\d+)", text, re.M)
+    # The last: a precomp run first logs "0 of 0" for the precomputation phase.
+    examined = re.findall(r"already entailed: \d+ of (\d+) examined", text)
+    budget = re.search(r"numberOfSamples\)? ?=? ?(\d+)", text)
     row = {
         "baseset": baseset.upper(),
-        # A *-eps<E> folder shares its prompt with the default one.
-        "prompt": re.sub(r"-eps[\d.]+$", "", prompt),
+        # A *-eps<E>[-delta<D>] folder shares its prompt with the default one.
+        "prompt": re.sub(r"-eps[\d.]+(-delta[\d.]+)?$", "", prompt),
         "epsilon": float(eps[1]) if eps else 0.2,
+        "delta": float(delta[1] or delta[2]) if delta else None,
+        "seed": int(seed[1]) if seed else None,
+        # Logged since 2026-10-05; before that a finished run spent its whole global budget.
+        "samples": int(examined[-1]) if examined else int(budget[1]) if budget and not variant else None,
         "precomp": precomp == "precomp",
         "model": model,
         "sampler": sampler,
+        "variant": "_".join(variant),
         "done": "Ontology learned successfully!" in text,
         **figures(text),
     }
@@ -117,14 +133,32 @@ def parse(path):
     return row
 
 
-def load(epsilon=0.2):
-    """-> {(baseset, model, sampler, precomp): [finished runs]} at this epsilon."""
+_PARSED = {}
+
+
+def parsed(path):
+    """parse(path), reused until the log changes: load() runs once per table arm."""
+    key = (path, Path(path).stat().st_mtime)
+    if key not in _PARSED:
+        _PARSED[key] = parse(path)
+    return _PARSED[key]
+
+
+def load(epsilon=0.2, variant="", seeds=None, delta=None):
+    """-> {(baseset, model, sampler, precomp): [finished runs]} at this epsilon and variant.
+    variant="" is the paper's arms; the probing runs' variants never mix into them.
+    seeds, delta: keep only these (None: any). The budget experiment's global arm shares
+    the paper's folders, so the paper's tables pass PAPER_SEEDS."""
     results = defaultdict(list)
     for path in sorted(glob.glob(f"{LOGS}/*/*/*/exactl*-*.log")):
         if Path(path).stem.rsplit("-", 1)[-1] in EXCLUDED_JOBS:
             continue
-        row = parse(path)
-        if row["epsilon"] != epsilon:
+        row = parsed(path)
+        if row["epsilon"] != epsilon or row["variant"] != variant:
+            continue
+        # A job that died before logging its seed or delta still keys its arm's dashes.
+        if (seeds is not None and row["seed"] not in (*seeds, None)) or (
+                delta is not None and row["delta"] not in (delta, None)):
             continue
         # Keyed even when no run finished (walltime), so the table shows dashes.
         runs = results[row["baseset"], row["model"], row["sampler"], row["precomp"]]
@@ -298,8 +332,12 @@ def styled_tabular(frame, css=None, corner=None, group_gap=None):
     return "\n".join(out)
 
 
-def float_env(tabular, caption, label, small=False):
-    """A table* around a tabular. small: \\small tabular, \\normalsize caption."""
+def float_env(tabular, caption, label, small=False, fit=False):
+    """A table* around a tabular. small: \\small tabular, \\normalsize caption.
+    fit: shrink the tabular to the page (adjustbox; never enlarges it)."""
+    if fit:
+        tabular = "\n".join([r"\begin{adjustbox}{max width=\textwidth, max totalheight=\textheight}",
+                             tabular.strip(), r"\end{adjustbox}"])
     return "\n".join([r"\begin{table*}[htbp]", r"\centering", r"\setlength{\tabcolsep}{4pt}",
                       *([r"\small"] if small else []), tabular.strip(),
                       *([r"\normalsize"] if small else []),
@@ -307,7 +345,7 @@ def float_env(tabular, caption, label, small=False):
 
 
 PREAMBLE = r"""\documentclass[border=6pt,varwidth=40cm]{standalone}
-\usepackage{booktabs,caption,multirow,threeparttable}
+\usepackage{adjustbox,booktabs,caption,multirow,threeparttable}
 \usepackage[table]{xcolor}
 % standalone cannot hold a float; threeparttable sets the caption as wide as the table.
 \renewenvironment{table*}[1][]{\begin{threeparttable}}{\end{threeparttable}}
@@ -479,3 +517,182 @@ def model_comparison_latex(results, baseset="C2", sampler="unweighted", precomp=
     caption = caption_for(groups, precomp, basesets=[baseset])
     caption = f"{baseset_tex(baseset)} base set, {sampler} sampling, {caption}"
     return float_env(styled_tabular(table), caption, f"table:models-{baseset.lower()}-{sampler}")
+
+
+# --- 5. Sample budget and sampler refresh --------------------------------------
+
+# Variant (submit.sh's third arm part) -> row label. The global arm is the paper's own.
+BUDGET_ARMS = {"": "Global",
+               "paclo-refreshce": r"$q_i$, refresh at CE",
+               "paclo-refreshfail": r"$q_i$, refresh on fail"}
+# The same, short enough for a narrow column; the caption spells them out.
+BUDGET_ARMS_SHORT = {"": "Global", "paclo-refreshce": r"$q_i$-CE", "paclo-refreshfail": r"$q_i$-fail"}
+
+
+def load_budget(epsilons, seeds=BUDGET_SEEDS, delta=0.1, arms=BUDGET_ARMS):
+    """-> {(epsilon, variant): load()} for the budget experiment, one fixed delta."""
+    return {(e, v): load(epsilon=e, variant=v, seeds=seeds, delta=delta) for e in epsilons for v in arms}
+
+
+def budget_latex(by_arm, model="mistral", sampler="unweighted", basesets=BASESETS, arms=BUDGET_ARMS,
+                 compact=False):
+    """Table 5: samples spent and quality per base set, epsilon and budget arm.
+    Empty counts the runs that stopped with nothing learned, the q_1 failure.
+    compact: for the paper, no Empty column, short budget labels (BUDGET_ARMS_SHORT when
+    arms is the default), the unit under the Time head and bare means with the intervals
+    in the caption; one base set also drops that row level."""
+    if compact and arms is BUDGET_ARMS:
+        arms = BUDGET_ARMS_SHORT
+    epsilons = sorted({e for e, _ in by_arm}, reverse=True)
+    rows, groups, f1, printed, widest = {}, [], {}, {}, {}
+    for b in basesets:
+        for e in epsilons:
+            for variant, label in arms.items():
+                runs = (by_arm.get((e, variant)) or {}).get((b, model, sampler, False)) or []
+                empty = f"{sum(r['counterexamples'] == 0 for r in runs)}/{len(runs)}" if runs else "--"
+                if runs:
+                    # From the means as printed, so ties stay ties.
+                    m = printed[baseset_tex(b), f"{e:g}", label] = {
+                        q: round(mean_ci([r[q] for r in runs])[0], 3) for q in QUALITY}
+                    f1[baseset_tex(b), f"{e:g}", label] = {
+                        kind: round(2 * p * r / (p + r), 3) if p + r else 0.0 for kind in ("Macro", "Micro")
+                        for p, r in [(m[f"{kind} precision"], m[f"{kind} recall"])]}
+                # compact: bare means, the intervals go in the caption.
+                fmt = (lambda vals, d: "--" if mean_ci(vals)[0] is None else f"{mean_ci(vals)[0]:.{d}f}"
+                       ) if compact else cell
+                rows[baseset_tex(b), f"{e:g}", label] = (
+                    [fmt([r["samples"] for r in runs], 0), fmt([r["counterexamples"] for r in runs], 1)]
+                    + ([] if compact else [empty]) + [fmt([r["Total time (ms)"] for r in runs], 1)]
+                    + [fmt([r[q] for r in runs], 3) for q in QUALITY])
+                if runs:
+                    widest[b, e, label] = (max(mean_ci([r[q] for r in runs])[1] or 0 for q in QUALITY),
+                                           0 < sum(r["counterexamples"] == 0 for r in runs) < len(runs))
+    for e in epsilons:
+        for variant, label in arms.items():
+            results = by_arm.get((e, variant)) or {}
+            groups.append((f"{label} {e:g}", runs_per_baseset(results, model, sampler, False, basesets)))
+    heads = ([("", "Samples"), ("", "CEs"), ("Time", "(min)")] if compact
+             else [("", h) for h in ("Samples", "CEs", "Empty", "Time (min)")])
+    table = frame(rows, [("Learning cost", *h) for h in heads]
+                  + [("Learned quality", *c) for c in QUALITY_COLS])
+    # Per base set, the macro and the micro F1 best are shaded separately.
+    css = pd.DataFrame("", index=table.index, columns=table.columns)
+    for b in basesets:
+        for kind in ("Macro", "Micro"):
+            scores = {row: s[kind] for row, s in f1.items() if row[0] == baseset_tex(b)}
+            for row in (r for r, s in scores.items() if scores and s == max(scores.values())):
+                css.loc[[row], table.columns.get_level_values(1) == kind] = "cellcolor:{gray!15};"
+        # Bold: each metric's best within the base set.
+        for q, col in zip(QUALITY, QUALITY_COLS):
+            scores = {row: m[q] for row, m in printed.items() if row[0] == baseset_tex(b)}
+            for row in (r for r, s in scores.items() if s == max(scores.values())):
+                css.loc[row, ("Learned quality", *col)] += "textbf:--rwrap;"
+    runs = [r for _, per_baseset in groups for rs in per_baseset for r in rs or []]
+    seeds = sorted({r["seed"] for r in runs})
+    single = compact and len(basesets) == 1
+    caption = (f"{baseset_tex(basesets[0])} base set, " if single else "") + (
+        f"{MODELS.get(model, model)}, {sampler} sampling, "
+        + caption_for(groups, False, epsilons=epsilons, basesets=basesets))
+    # The refresh re-derives each individual's base-set types; it moves the individual
+    # weights only under weighted sampling, and the conclusion weights never.
+    refresh = (" each individual's base-set types, which its premises are drawn from"
+               + (" and its weight is computed from," if sampler == "weighted" else ",")
+               + " against the initial ontology plus the hypothesis")
+    refresh = (rf" $q_i$-CE also recomputes{refresh} after each counterexample;"
+               r" $q_i$-fail does so after a round without one and retries that round once."
+               if compact else
+               rf" Refresh at CE recomputes{refresh} after each counterexample;"
+               " refresh on fail does so after a round without one and retries that round once."
+               " Empty: runs that ended with an empty hypothesis.")
+    caption += (rf", $\delta$=0.1, seeds {', '.join(map(str, seeds)) or '--'}, no sample cap."
+                r" Global: one Occam budget for the whole run. $q_i$: paclo's budget per"
+                r" equivalence query, $\lceil \ln(\delta/i(i+1)) / \ln(1-\epsilon) \rceil$."
+                + refresh
+                + " Bold is each metric's best score" + ("." if single else " within a base set.")
+                + (" Shaded:" if single else " Shaded, within each base set:")
+                + " the highest macro F1 (macro columns) and the"
+                " highest micro F1 (micro columns), each the harmonic mean of the precision"
+                " and recall shown")
+    if compact:
+        # A row where some seeds learned nothing and some did has an interval that says
+        # nothing about the others, so it is named rather than setting the bound.
+        mixed = {k: w for k, (w, m) in widest.items() if m}
+        bound = max((w for w, m in widest.values() if not m), default=0)
+        caption += rf". Every score's 95\% t interval is within $\pm${bound:.3f}"
+        if mixed:
+            caption += ", except " + ", ".join(
+                rf"{label} at $\epsilon$={e:g}" + ("" if single else f" on {baseset_tex(b)}") + rf" ($\pm${w:.2f})"
+                for (b, e, label), w in mixed.items())
+            caption += ", where some seeds learned nothing"
+    if single:
+        table, css = table.droplevel(0), css.droplevel(0)
+    label = f"table:budget-refresh-{sampler}" + (f"-{basesets[0].lower()}" if single else "")
+    return float_env(styled_tabular(table, css, corner=r"\textbf{Budget}"), caption,
+                     label, small=True, fit=True)
+
+
+# --- 6. Reasoner as oracle -----------------------------------------------------
+
+# Variant (third arm part) -> budget label; scripts/run_reasoner_oracle.sh runs every one.
+ORACLE_BUDGETS = {"": "Global", "perround": "Per round", "paclo": r"$q_i$"}
+
+
+def load_reasoner(epsilons=(0.2, 0.01), budgets=ORACLE_BUDGETS):
+    """-> {(epsilon, variant): load()} for the reasoner-as-oracle runs."""
+    return {(e, v): load(epsilon=e, variant=v) for e in epsilons for v in budgets}
+
+
+def reasoner_oracle_latex(by_arm, empty=None, reasoner=None, basesets=BASESETS,
+                          budgets=ORACLE_BUDGETS, model="reasoner"):
+    """Table 6: the learner with ELK on the target as its oracle, every budget, sampler
+    and precomputation setting; the empty T-box and the reasoner's precomputation as
+    reference rows. Its recall is the ceiling the LLM runs can reach."""
+    epsilons = sorted({e for e, _ in by_arm}, reverse=True)
+    cost = [("CEs", "counterexamples", 0), ("Samples", "samples", 0), ("Axioms", "axioms", 0)]
+    recall = [q for q in QUALITY if q.endswith("recall")]
+    rows, runs_seen, best = {}, [], defaultdict(float)
+    for b in basesets:
+        for name, base in (("Empty T-box", empty), ("Reasoner precomp.", reasoner)):
+            if base and b in base:
+                rows[baseset_tex(b), name, "", ""] = sum(
+                    (["--"] * len(cost) + [cell([base[b][q]], 3) for q in recall] for _ in epsilons), [])
+        for variant, label in budgets.items():
+            for precomp in (False, True):
+                for sampler in SAMPLERS:
+                    cells = []
+                    for e in epsilons:
+                        runs = (by_arm.get((e, variant)) or {}).get((b, model, sampler, precomp)) or []
+                        runs_seen += runs
+                        cells += [cell([r[key] for r in runs], d) for _, key, d in cost]
+                        cells += [cell([r[q] for r in runs], 3) for q in recall]
+                        for q in recall:
+                            if runs:
+                                best[b, e, q] = max(best[b, e, q], round(mean_ci([r[q] for r in runs])[0], 3))
+                    rows[baseset_tex(b), label, sampler, "yes" if precomp else "no"] = cells
+    # In cell order: one block per epsilon.
+    columns = [c for e in epsilons for c in
+               [(rf"$\epsilon$={e:g}", "Learning cost", h) for h, _, _ in cost]
+               + [(rf"$\epsilon$={e:g}", "Learned recall", q.split()[0]) for q in recall]]
+    table = frame(rows, columns)
+    # Bold: each base set's best learned recall per epsilon.
+    css = pd.DataFrame("", index=table.index, columns=table.columns)
+    for (b, e, q), top in best.items():
+        col = (rf"$\epsilon$={e:g}", "Learned recall", q.split()[0])
+        for row in table.index:
+            if row[0] == baseset_tex(b) and row[2] and table.loc[[row], [col]].iloc[0, 0] == f"{top:.3f}":
+                css.loc[[row], [col]] = "textbf:--rwrap;"
+    precisions = [r[q] for r in runs_seen for q in QUALITY if q.endswith("precision") and r[q] is not None]
+    low = [p for p in precisions if p < 1]
+    prec_note = ("Precision is 1.000 in every run, so it is left out" if not low else
+                 f"Precision is below 1 in {len(low)} figures, lowest {min(low):.3f}")
+    seeds = sorted({r["seed"] for r in runs_seen if r["seed"] is not None})
+    caption = (rf"The learner with ELK on the target ontology as its oracle, no LLM. Seed "
+               f"{', '.join(map(str, seeds)) or '--'}, one run per row. {prec_note}."
+               " Global: one Occam budget for the whole run; per round: a fresh budget for"
+               r" every equivalence query; $q_i$: paclo's growing budget per equivalence query."
+               " Samples: candidates examined; Axioms: logical axioms in the final hypothesis."
+               " The empty T-box and the reasoner's precomputation (every entailed subsumption"
+               " between class names) are the reference rows. Bold: each base set's best"
+               r" learned recall at each $\epsilon$. Hypotheses: results/reasoner-oracle/")
+    return float_env(styled_tabular(table, css, corner=r"\textbf{Precomp.}"), caption,
+                     "table:reasoner-oracle", small=True, fit=True)
