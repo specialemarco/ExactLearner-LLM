@@ -18,6 +18,10 @@
 #   cache=shared|fresh|<path>   fresh: a new cache file for this job
 #   sampler=unweighted|weighted|pac
 #   budget=global|per-round|paclo   paclo: upstream's growing q_i per equivalence query
+#   refresh=off|counterexample|failed-round|both
+#                               recompute the A-induced sampler's weights against the
+#                               hypothesis: after each counterexample, and/or after a
+#                               round without one (then retry it once; per-round budgets only)
 #   maxsamples=0|N              stop after N candidates in total, whatever the budget
 #   resume=false|true           continue from the previous job's checkpoint
 #   seed=N                      sampler seed, for whichever sampler runs
@@ -53,6 +57,8 @@ for arg in "$@"; do
     cache=shared)                   ;;
     cache=?*)                       export EXACTLEARNER_CACHE="$value" ;;   # the job names a fresh one
     budget=global|budget=per-round|budget=paclo) export EXACTLEARNER_BUDGET_MODE="$value" ;;
+    refresh=off|refresh=counterexample|refresh=failed-round|refresh=both)
+                                    export EXACTLEARNER_SAMPLER_REFRESH="$value" ;;
     maxsamples=*)                   [[ "$value" =~ ^[0-9]+$ ]] || die "maxsamples=$value is not a whole number"
                                     export EXACTLEARNER_MAX_SAMPLES="$value" ;;
     resume=true|resume=false)       export EXACTLEARNER_RESUME="$value" ;;
@@ -64,8 +70,16 @@ for arg in "$@"; do
   esac
 done
 
+# Checked here so a bad combination fails now, not after the model has loaded.
 BUDGET="${EXACTLEARNER_BUDGET_MODE:-global}"
+REFRESH="${EXACTLEARNER_SAMPLER_REFRESH:-off}"
 MAX_SAMPLES="${EXACTLEARNER_MAX_SAMPLES:-0}"
+if [[ "$REFRESH" != off && "$EXACTLEARNER_SAMPLER" == pac ]]; then
+  die "refresh=$REFRESH needs an A-induced sampler (sampler=weighted|unweighted)"
+fi
+if [[ ("$REFRESH" == failed-round || "$REFRESH" == both) && "$BUDGET" == global ]]; then
+  die "refresh=$REFRESH retries a failed round, which needs budget=per-round or budget=paclo"
+fi
 
 #------------------------- Load the Experiment and Model Settings --------------------
 
@@ -98,11 +112,16 @@ ARM="${EXACTLEARNER_SAMPLER}_precomp"
 if [[ "$EXACTLEARNER_PRECOMP" == false ]]; then
   ARM="${EXACTLEARNER_SAMPLER}_noprecomp"
 fi
-# A non-default budget or cap is a third part, e.g.
-# unweighted_noprecomp_paclo-cap5000, so those runs neither share a
+# A non-default budget, refresh or cap is a third part, e.g.
+# unweighted_noprecomp_paclo-refreshfail-cap5000, so those runs neither share a
 # folder with the paper's arms nor overwrite their results files.
 VARIANT=""
 case "$BUDGET" in per-round) VARIANT+="-perround" ;; paclo) VARIANT+="-paclo" ;; esac
+case "$REFRESH" in
+  counterexample) VARIANT+="-refreshce" ;;
+  failed-round)   VARIANT+="-refreshfail" ;;
+  both)           VARIANT+="-refreshboth" ;;
+esac
 [[ "$MAX_SAMPLES" -gt 0 ]] && VARIANT+="-cap$MAX_SAMPLES"
 [[ -n "$VARIANT" ]] && ARM="${ARM}_${VARIANT#-}"
 

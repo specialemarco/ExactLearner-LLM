@@ -98,7 +98,8 @@ public class ABoxInducedSubsumptionSampler {
     // baseSet itself is kept only for membership tests and its size.
     private final List<OWLClassExpression> orderedBaseSet;
     private final OWLDataFactory factory;
-    private final Random random;
+    // Not final: restoreRandomState() swaps in the checkpointed stream.
+    private Random random;
     private final Weighting weighting;
 
     // Key: concept expression from the base set, Value: number of its instances in the current reasoner
@@ -366,15 +367,53 @@ public class ABoxInducedSubsumptionSampler {
         return draws;
     }
 
+    /** Mean base-set types per typed individual; grows when a refresh adds inferred types. */
+    public double meanTypesPerTypedIndividual() {
+        if (instanceTypes == null || instanceTypes.isEmpty()) {
+            return 0.0;
+        }
+        long total = 0;
+        for (List<OWLClassExpression> types : instanceTypes.values()) {
+            total += types.size();
+        }
+        return (double) total / instanceTypes.size();
+    }
+
     /**
      * Replays `target` samples and throws them away, so that the next sample()
      * is the one an uninterrupted run would have produced. Purely local: no
      * reasoner call, no model call, no cache lookup. A no-op if the stream is
      * already at or past `target`.
+     *
+     * Only valid if the weights never changed during the run: the replay draws
+     * against the current table. A run that refreshed resumes through
+     * restoreRandomState() instead.
      */
     public void fastForwardTo(long target) {
         while (draws < target) {
             sample();
         }
+    }
+
+    /** The stream's exact position, Base64 of the serialized Random. */
+    public String randomState() {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(bytes)) {
+            out.writeObject(random);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return java.util.Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    /** Puts the stream back where randomState() recorded it, `drawsAtThatPoint` samples in. */
+    public void restoreRandomState(String state, long drawsAtThatPoint) {
+        byte[] bytes = java.util.Base64.getDecoder().decode(state);
+        try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(bytes))) {
+            this.random = (Random) in.readObject();
+        } catch (java.io.IOException | ClassNotFoundException e) {
+            throw new IllegalStateException("Unreadable sampler state", e);
+        }
+        this.draws = drawsAtThatPoint;
     }
 }

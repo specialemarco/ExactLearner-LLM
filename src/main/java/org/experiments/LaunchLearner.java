@@ -379,6 +379,14 @@ public abstract class LaunchLearner {
         // so out loud rather than letting a short count pass for a measurement.
         final boolean metricsPresent;
 
+        // Only written by a run with sampler refresh on, whose weights change
+        // mid-run so a replay from samplerDraws would draw against the wrong
+        // table. samplerRandom is the stream itself; samplerRefreshedAt is the
+        // counterexample whose hypothesis the weights were last refreshed
+        // against, -1 for never (the initial weights).
+        String samplerRandom = null;
+        int samplerRefreshedAt = -1;
+
         RunState(int counterExamples, long providedSamples, long samplerDraws) {
             this(counterExamples, providedSamples, samplerDraws, 0, 0, 0, false);
         }
@@ -415,7 +423,7 @@ public abstract class LaunchLearner {
                 // Read with defaults rather than rejected when the metrics keys
                 // are absent, so a checkpoint from an earlier job still resumes.
                 boolean hasMetrics = props.getProperty("membCount") != null;
-                return new RunState(
+                RunState state = new RunState(
                         Integer.parseInt(props.getProperty("counterExamples", "0")),
                         Long.parseLong(props.getProperty("providedSamples", "0")),
                         Long.parseLong(props.getProperty("samplerDraws", "0")),
@@ -423,6 +431,9 @@ public abstract class LaunchLearner {
                         Integer.parseInt(props.getProperty("equivCount", "0")),
                         Integer.parseInt(props.getProperty("largestCounterExample", "0")),
                         hasMetrics);
+                state.samplerRandom = props.getProperty("samplerRandom");
+                state.samplerRefreshedAt = Integer.parseInt(props.getProperty("samplerRefreshedAt", "-1"));
+                return state;
             } catch (Exception e) {
                 // A hypothesis with no readable state file still resumes, it
                 // just restarts the sample stream. Say so rather than failing:
@@ -443,6 +454,10 @@ public abstract class LaunchLearner {
             props.setProperty("membCount", Integer.toString(membCount));
             props.setProperty("equivCount", Integer.toString(equivCount));
             props.setProperty("largestCounterExample", Integer.toString(largestCounterExample));
+            if (samplerRandom != null) {
+                props.setProperty("samplerRandom", samplerRandom);
+                props.setProperty("samplerRefreshedAt", Integer.toString(samplerRefreshedAt));
+            }
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
                 props.store(out, "ExactLearner run state, written at each checkpoint");
             }
@@ -464,6 +479,16 @@ public abstract class LaunchLearner {
      */
     protected long samplerDraws() {
         return 0L;
+    }
+
+    /** The sampler's stream for an exact resume, or null when a replay suffices (no refresh). */
+    protected String samplerRandomState() {
+        return null;
+    }
+
+    /** The counterexample whose hypothesis the sampler weights reflect; -1 for the initial ones. */
+    protected int samplerRefreshedAt() {
+        return -1;
     }
 
     private File runStateFile() {
@@ -602,6 +627,31 @@ public abstract class LaunchLearner {
         }
     }
 
+    /** Where checkpoint `n` keeps its copy of the hypothesis; null before setup. */
+    protected File trajectorySnapshot(int n) {
+        return hypoFile == null ? null : new File(trajectoryDir(hypoFile), String.format("%04d.owl", n));
+    }
+
+    /**
+     * Writes the current hypothesis as trajectory snapshot `n` without a
+     * checkpoint. For 0000.owl, the hypothesis before the first counterexample,
+     * which no checkpoint writes but a resume may need to rebuild refreshed
+     * sampler weights from.
+     */
+    protected void saveTrajectorySnapshot(int n) {
+        File file = trajectoryFile(n);
+        if (file == null || hypothesisOntology == null) {
+            return;
+        }
+        try {
+            FunctionalSyntaxDocumentFormat format = new FunctionalSyntaxDocumentFormat();
+            format.clear();
+            myManager.saveOntology(hypothesisOntology, format, IRI.create(file.toURI()));
+        } catch (Throwable t) {
+            System.out.println("Trajectory snapshot " + n + " failed, continuing: " + t);
+        }
+    }
+
     static File trajectoryDir(File hypothesis) {
         String base = hypothesis.getName().replaceFirst("\\.owl$", "");
         return new File(hypothesis.getParentFile(), base + "-trajectory");
@@ -679,6 +729,8 @@ public abstract class LaunchLearner {
             RunState state = new RunState(counterExampleNumber, providedSamples, samplerDraws(),
                     myMetrics.getMembCount(), myMetrics.getEquivCount(),
                     myMetrics.getSizeOfLargestCounterExample());
+            state.samplerRandom = samplerRandomState();
+            state.samplerRefreshedAt = samplerRefreshedAt();
             state.write(runStateFile());
 
             System.out.println("Checkpointed hypothesis after counterexample "

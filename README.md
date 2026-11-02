@@ -166,6 +166,7 @@ Everything after the config is `name=value`, in any order, all optional:
 | `cache=shared\|fresh\|<path>` | query cache; `fresh` gives the job its own file |
 | `sampler=unweighted\|weighted\|pac` | where the loop's candidate axioms come from (default `unweighted`) |
 | `budget=global\|per-round\|paclo` | how the PAC sample budget is spent: one pot per run, a full Occam bound per equivalence query, or paclo's growing qᵢ per query |
+| `refresh=off\|counterexample\|failed-round\|both` | recompute the A-induced sampler's premise types against the initial ontology plus 𝓗 (paclo's `update_sampler(r, false)`): after each counterexample, and/or after a round without one, which is then retried once (per-round budgets only) |
 | `maxsamples=N` | stop after N candidates in total, whatever the budget; for probing runs |
 | `resume=true\|false` | continue from the previous job's checkpoint (default off) |
 | `seed=N` `pacseed=N` | A-induced sampler seed, uniform PAC sampler seed |
@@ -184,6 +185,12 @@ scripts/submit.sh deepseek-r1-32b owl2bench/c2-nlp-advanced precomp=true
 
 # a run whose timings must stand alone: its own cache, so it pays for every query
 scripts/submit.sh deepseek-r1-32b owl2bench/c2-nlp-advanced precomp=false cache=fresh
+
+# paclo's setup: q_i per round, refresh and one retry after a failed round
+scripts/submit.sh mistral-7b owl2bench/c2-nlp-advanced budget=paclo refresh=failed-round repeats=3
+
+# current budget, sampler refreshed after every counterexample, capped for a probe
+scripts/submit.sh mistral-7b owl2bench/c2-nlp-advanced refresh=counterexample maxsamples=5000 repeats=3
 
 # ten repeats sharing ONE precomputation, each with its own cache, scored twice
 scripts/submit.sh deepseek-r1-32b owl2bench/c2-nlp-advanced precomp=reuse cache=fresh repeats=10

@@ -223,6 +223,18 @@ public class LaunchLLMLearner extends LaunchLearner {
                     + getClass().getName() + ". run_experiment.sh picks the class from"
                     + " sampler=; a bare java invocation has to pick it too.");
         }
+        System.out.println("sampler refresh = " + samplerRefresh() + " (" + SAMPLER_REFRESH_ENV + ")");
+        if (samplerRefresh() != SamplerRefresh.OFF && samplerArm() == SamplerArm.PAC) {
+            throw new IllegalStateException(SAMPLER_REFRESH_ENV + "=" + samplerRefresh()
+                    + " refreshes the A-induced sampler's weights; the uniform PAC sampler has none.");
+        }
+        // Under GLOBAL a round without a counterexample has emptied the run's pot,
+        // so the retry after the refresh would end at once.
+        if (samplerRefresh().onFailedRound() && Pac.budgetModeFromEnv() == Pac.BudgetMode.GLOBAL) {
+            throw new IllegalStateException(SAMPLER_REFRESH_ENV + "=" + samplerRefresh()
+                    + " retries a failed round, which needs a per-round budget: set "
+                    + Pac.BUDGET_MODE_ENV + " to per-round or paclo.");
+        }
         // Recorded in the log because a warm cache is invisible in the timings
         // otherwise, and it is the first thing to check before believing them.
         System.out.println("cache = " + cachePath() + (CACHE_EXISTED ? " (existing)" : " (new, cold)"));
@@ -314,6 +326,60 @@ public class LaunchLLMLearner extends LaunchLearner {
                 throw new IllegalArgumentException(SAMPLER_ENV + "=" + raw
                         + " is not a sampler. Expected pac, weighted or unweighted.");
         }
+    }
+
+    /**
+     * When the A-induced sampler's premise-side types are recomputed against the
+     * initial ontology plus the current hypothesis (update_sampler(r, false)):
+     *
+     *   OFF             never; the weights stay those of K0. Every run before 2026-10-05.
+     *   COUNTEREXAMPLE  after each counterexample is learned. Not in paclo.
+     *   FAILED_ROUND    after a round finds none, then the round is retried once,
+     *                   as paclo's LearningFrameworkSubsumption.getCounterExample().
+     *   BOTH            both of the above.
+     */
+    public static final String SAMPLER_REFRESH_ENV = "EXACTLEARNER_SAMPLER_REFRESH";
+
+    public enum SamplerRefresh {
+        OFF, COUNTEREXAMPLE, FAILED_ROUND, BOTH;
+
+        boolean onCounterexample() { return this == COUNTEREXAMPLE || this == BOTH; }
+        boolean onFailedRound()    { return this == FAILED_ROUND || this == BOTH; }
+    }
+
+    private SamplerRefresh samplerRefresh = null;
+
+    protected SamplerRefresh samplerRefresh() {
+        if (samplerRefresh != null) {
+            return samplerRefresh;
+        }
+        String raw = System.getenv(SAMPLER_REFRESH_ENV);
+        if (raw == null || raw.isBlank()) {
+            return samplerRefresh = SamplerRefresh.OFF;
+        }
+        switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "off": case "false": case "none":
+                return samplerRefresh = SamplerRefresh.OFF;
+            case "counterexample": case "ce":
+                return samplerRefresh = SamplerRefresh.COUNTEREXAMPLE;
+            case "failed-round": case "no-counterexample":
+                return samplerRefresh = SamplerRefresh.FAILED_ROUND;
+            case "both":
+                return samplerRefresh = SamplerRefresh.BOTH;
+            default:
+                throw new IllegalArgumentException(SAMPLER_REFRESH_ENV + "=" + raw
+                        + " is not a refresh mode. Expected off, counterexample, failed-round or both.");
+        }
+    }
+
+    /**
+     * Recomputes the sampler's premise-side types against the hypothesis as it
+     * is after `counterExamples` counterexamples. Returns false when there is no
+     * sampler to refresh, which also means no retry; LaunchLLMLearnerAInduced
+     * overrides it.
+     */
+    protected boolean refreshSampler(int counterExamples, String reason) throws Exception {
+        return false;
     }
 
     /**
@@ -776,7 +842,7 @@ public class LaunchLLMLearner extends LaunchLearner {
         pac.restoreProvidedSamples(resumedState.providedSamples);
         // Round i follows counterexample i-1, which PACLO's q_i depends on.
         pac.restoreRound(resumedState.counterExamples);
-        restoreSamplerPosition(resumedState.samplerDraws);
+        restoreSamplerPosition(resumedState);
         // setup() builds a fresh Metrics for every job, so without this the
         // statistics file of a resumed run counts only that job's own queries.
         // Restored here because runLearner() has not entered the loop yet, and
@@ -802,7 +868,7 @@ public class LaunchLLMLearner extends LaunchLearner {
      * the uniform-PAC arm, which draws from Pac itself and has no stream of its
      * own to advance; LaunchLLMLearnerAInduced overrides it.
      */
-    protected void restoreSamplerPosition(long samplerDraws) throws Exception {
+    protected void restoreSamplerPosition(RunState state) throws Exception {
     }
 
     /**
@@ -887,7 +953,12 @@ public class LaunchLLMLearner extends LaunchLearner {
             long searchStart = System.currentTimeMillis();
             long samplesBefore = (long) pac.getNumberOfProvidedSamples();
             counterExample = getCounterExample(pac);
-
+            if (counterExample == null && samplerRefresh().onFailedRound() && !pac.sampleCapReached()
+                    && refreshSampler(numberOfCounterExamples,
+                            "no counterexample in round " + pac.getRound() + ", retrying it once")) {
+                pac.restartRound();
+                counterExample = getCounterExample(pac);
+            }
             if (counterExample == null) {
                 if (pac.sampleCapReached()) {
                     System.out.println("Sample cap reached (" + pac.getSampleCap() + " candidates, "
@@ -925,6 +996,11 @@ public class LaunchLLMLearner extends LaunchLearner {
             // Persist what has been learned so far. A job killed at walltime
             // otherwise loses every counterexample found up to that point.
             providedSamples = (long) pac.getNumberOfProvidedSamples();
+            // Before the checkpoint, so the state it writes says the weights
+            // already reflect this hypothesis.
+            if (samplerRefresh().onCounterexample()) {
+                refreshSampler(numberOfCounterExamples, "after counterexample " + numberOfCounterExamples);
+            }
             checkpointHypothesis(numberOfCounterExamples);
             System.out.println();   // one block per counterexample
         }

@@ -43,6 +43,35 @@ public class RunStateTest {
         assertTrue(back.metricsPresent, "a file written with metrics must report them present");
     }
 
+    @Test
+    public void roundTripsTheSamplerStateOfARefreshingRun(@TempDir Path dir) throws Exception {
+        File f = dir.resolve("h-run-state.properties").toFile();
+        LaunchLearner.RunState state = new LaunchLearner.RunState(12, 900L, 950L, 300, 13, 4);
+        state.samplerRandom = "rO0ABXNy";
+        state.samplerRefreshedAt = 11;
+        state.write(f);
+
+        LaunchLearner.RunState back = LaunchLearner.RunState.read(f);
+        assertEquals("rO0ABXNy", back.samplerRandom);
+        assertEquals(11, back.samplerRefreshedAt);
+    }
+
+    /** Refresh off writes neither key, so those files read exactly as before. */
+    @Test
+    public void aRunWithoutRefreshWritesNoSamplerState(@TempDir Path dir) throws Exception {
+        File f = dir.resolve("h-run-state.properties").toFile();
+        new LaunchLearner.RunState(190, 5201L, 7331L, 51536, 191, 12).write(f);
+
+        Properties written = new Properties();
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            written.load(in);
+        }
+        assertFalse(written.containsKey("samplerRandom"));
+        LaunchLearner.RunState back = LaunchLearner.RunState.read(f);
+        assertEquals(null, back.samplerRandom);
+        assertEquals(-1, back.samplerRefreshedAt);
+    }
+
     /**
      * A checkpoint from before the metrics fields existed still resumes: the
      * expensive half is the hypothesis and the sample position, and those are

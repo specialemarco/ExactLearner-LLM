@@ -6,7 +6,10 @@ import org.pac.Pac;
 import org.sampler.ABoxInducedSubsumptionSampler;
 import org.utility.PacloDataset;
 import org.semanticweb.owlapi.apibinding.OWLManager;
+import org.semanticweb.elk.owlapi.ElkReasonerFactory;
 import org.semanticweb.owlapi.model.*;
+import org.semanticweb.owlapi.reasoner.InferenceType;
+import org.semanticweb.owlapi.reasoner.OWLReasoner;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -47,6 +50,15 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
     // PAC sample index of the previous counterexample, so each one can report
     // what it cost in candidates rather than only that it happened.
     private long samplesAtLastCounterExample = 0;
+
+    // The counterexample whose hypothesis the sampler's weights were last
+    // refreshed against; -1 while they are still the initial K0 ones.
+    private int refreshedAt = -1;
+
+    // Candidates the hypothesis already entailed, which the refresh is meant to
+    // make rarer. Each still costs a model query: entT is asked regardless.
+    private long hEntailedCandidates = 0;
+    private long examinedThisJob = 0;
 
     /**
      * Position of the sampler's random stream, recorded in every checkpoint so
@@ -118,6 +130,9 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
         aboxSampler = null;
         counterExampleCount = 0;
         samplesAtLastCounterExample = 0;
+        refreshedAt = -1;
+        hEntailedCandidates = 0;
+        examinedThisJob = 0;
         batchedLoopDisabled = false;
     }
 
@@ -127,16 +142,113 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
         return false;
     }
 
-    /** Replays the sampler's draw sequence to the checkpointed position. */
+    /** Null with refresh off, so those checkpoints stay exactly as before. */
     @Override
-    protected void restoreSamplerPosition(long samplerDraws) throws Exception {
+    protected String samplerRandomState() {
+        return samplerRefresh() == SamplerRefresh.OFF || aboxSampler == null ? null : aboxSampler.randomState();
+    }
+
+    @Override
+    protected int samplerRefreshedAt() {
+        return refreshedAt;
+    }
+
+    /**
+     * Puts the sampler back where the checkpoint left it. Without a saved stream
+     * (refresh off, or a checkpoint from before 2026-10-05) the draws are
+     * replayed, which is exact because the weights never changed. With one, the
+     * weights are rebuilt from the hypothesis they were last refreshed against
+     * and the stream is restored directly.
+     */
+    @Override
+    protected void restoreSamplerPosition(RunState state) throws Exception {
         if (aboxSampler == null) {
             initAboxSampler();
         }
-        if (aboxSampler != null) {
-            aboxSampler.fastForwardTo(samplerDraws);
+        if (aboxSampler == null) {
+            return;
+        }
+        if (state.samplerRandom == null) {
+            aboxSampler.fastForwardTo(state.samplerDraws);
+            return;
+        }
+        if (state.samplerRefreshedAt >= 0) {
+            // The loaded hypothesis is the checkpoint's; older weights (refreshed
+            // after a failed round, then a counterexample later) need that
+            // round's hypothesis, which the trajectory folder still holds.
+            OWLOntology basis = hypothesisOntology;
+            if (state.samplerRefreshedAt != state.counterExamples) {
+                java.io.File snapshot = trajectorySnapshot(state.samplerRefreshedAt);
+                if (snapshot == null || !snapshot.isFile()) {
+                    throw new IllegalStateException("Cannot resume exactly: the sampler was refreshed against"
+                            + " the hypothesis after counterexample " + state.samplerRefreshedAt
+                            + ", and " + snapshot + " is missing. Start the run afresh.");
+                }
+                basis = OWLManager.createOWLOntologyManager().loadOntologyFromOntologyDocument(snapshot);
+            }
+            updateSamplerFrom(basis);
+            refreshedAt = state.samplerRefreshedAt;
+        }
+        aboxSampler.restoreRandomState(state.samplerRandom, state.samplerDraws);
+        System.out.println("  sampler restored: weights refreshed at counterexample " + state.samplerRefreshedAt
+                + ", stream at draw " + state.samplerDraws);
+    }
+
+    /**
+     * paclo's update: an ELK reasoner over the initial ontology (its ABox
+     * injected) plus the hypothesis's axioms, minus any concluding owl:Nothing,
+     * then update_sampler(reasoner, false) -- premise-side types only, the
+     * conclusion weights stay K0's. paclo LearningFrameworkSubsumption.java
+     * L164-176. Not over the hypothesis alone, as debug-verify-v2 did: it has
+     * no ABox, so every individual would come back untyped.
+     */
+    @Override
+    protected boolean refreshSampler(int counterExamples, String reason) {
+        try {
+            if (aboxSampler == null) {
+                initAboxSampler();
+                if (aboxSampler == null) {
+                    return false;
+                }
+            }
+            long start = System.currentTimeMillis();
+            int typedBefore = aboxSampler.typedIndividualCount();
+            double typesBefore = aboxSampler.meanTypesPerTypedIndividual();
+            if (counterExamples == 0) {
+                // No checkpoint holds the hypothesis before the first counterexample.
+                saveTrajectorySnapshot(0);
+            }
+            updateSamplerFrom(hypothesisOntology);
+            refreshedAt = counterExamples;
+            System.out.printf("Sampler refreshed (%s): typed individuals %d -> %d, mean types %.2f -> %.2f,"
+                            + " H-entailed candidates so far %d of %d, %.1f s%n",
+                    reason, typedBefore, aboxSampler.typedIndividualCount(), typesBefore,
+                    aboxSampler.meanTypesPerTypedIndividual(), hEntailedCandidates,
+                    examinedThisJob, (System.currentTimeMillis() - start) / 1000.0);
+            return true;
+        } catch (Throwable t) {
+            // The run goes on with the weights it had; refreshedAt still says which.
+            System.out.println("Sampler refresh failed (" + reason + "), keeping the previous weights: " + t);
+            return false;
         }
     }
+
+    private void updateSamplerFrom(OWLOntology hypothesis) throws Exception {
+        OWLOntology combined = OWLManager.createOWLOntologyManager().createOntology();
+        combined.add(pacloDataset().initialOntology().getAxioms());
+        OWLClass nothing = OWLManager.getOWLDataFactory().getOWLNothing();
+        hypothesis.logicalAxioms()
+                .filter(ax -> !(ax instanceof OWLSubClassOfAxiom sub && sub.getSuperClass().equals(nothing)))
+                .forEach(combined::add);
+        OWLReasoner reasoner = new ElkReasonerFactory().createReasoner(combined);
+        try {
+            reasoner.precomputeInferences(InferenceType.CLASS_HIERARCHY, InferenceType.CLASS_ASSERTIONS);
+            aboxSampler.update_sampler(reasoner, false);
+        } finally {
+            reasoner.dispose();
+        }
+    }
+
 
     /** Additionally restores this arm's own per-counterexample bookkeeping. */
     @Override
@@ -177,33 +289,15 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
         }
 
 
-        // ------------------------------------------------------------------
-        // The budget this loop spends is Pac's, and which one it is depends on
-        // Pac.BudgetMode: GLOBAL by default (one pot for the whole run),
-        // PER_ROUND under EXACTLEARNER_BUDGET_MODE=per-round (a fresh full
-        // budget per equivalence query, which is what debug-verify-v2 does).
-        // Nothing here needs to know which -- hasBudgetLeft() answers for both.
+        // The budget is Pac's: the run's pot (GLOBAL), a full Occam bound per
+        // round (PER_ROUND) or paclo's q_i (PACLO), any of them under the
+        // optional sample cap. hasBudgetLeft() answers for all of them.
         //
-        // STILL NOT ADOPTED from debug-verify-v2: the other half of that
-        // branch, which on exhausting a round rebuilds an ELK reasoner over
-        // hypothesisOntology, calls update_sampler(reasoner, false) to refresh
-        // the premise-side types against the GROWN hypothesis, and retries the
-        // round once. The refresh is worth having on its own -- the sampler
-        // here is built once against the initial ontology and never updated, so
-        // as the hypothesis grows it keeps proposing candidates the hypothesis
-        // already entails, and each of those still costs a model query (entT
-        // below is computed whether or not entH is true).
-        //
-        // What blocks it is resume, not the budget: fastForwardTo() replays
-        // sample() calls against the live weight table, and update_sampler
-        // rebuilds that table, so a resumed run would replay the early draws
-        // against post-refresh weights and reconstruct a different stream.
-        // Refreshing at each accepted counterexample -- the point where the
-        // hypothesis actually changes -- is the cheaper version of this and
-        // works under either budget mode; it needs the refresh points recorded
-        // in the checkpoint, or an explicit fallback to a fresh stream on
-        // resume. See MEETING-2026-08-18.md section 8.
-        // ------------------------------------------------------------------
+        // The weights are K0's unless EXACTLEARNER_SAMPLER_REFRESH is set; the
+        // refresh itself (refreshSampler) and the retry after a failed round
+        // live in LaunchLLMLearner.runLearner(). A refresh changes how many
+        // random draws a sample() takes, so such runs checkpoint the stream
+        // itself rather than relying on fastForwardTo().
         int batchSize = batchedLoopSize();
 
         while (pac.hasBudgetLeft()) {
@@ -232,7 +326,11 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
                 // batched and sequential runs spend the budget identically and
                 // stay comparable; the discarded answers stay cached anyway.
                 pac.incrementProvidedSamples();
+                examinedThisJob++;
                 boolean entH = elQueryEngineForH.entailed(selectedAxiom);
+                if (entH) {
+                    hEntailedCandidates++;
+                }
                 boolean entT = llmQueryEngineForT.entailed(selectedAxiom);
                 if (!entH && entT) {
                     counterExampleCount++;
@@ -396,6 +494,8 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
     @Override
     protected void evaluateWithBaris(String phase) throws Exception {
         System.out.println("Counterexamples found during this run: " + counterExampleCount);
+        System.out.println("Candidates the hypothesis already entailed: " + hEntailedCandidates
+                + " of " + examinedThisJob + " examined in this job");
         super.evaluateWithBaris(phase);
     }
 }
