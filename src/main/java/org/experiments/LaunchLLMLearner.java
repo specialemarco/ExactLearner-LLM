@@ -519,11 +519,21 @@ public class LaunchLLMLearner extends LaunchLearner {
         return expertReasoner;
     }
 
+    /** EXACTLEARNER_MODEL value that answers from the target itself: the ceiling for the LLM arms. */
+    public static final String REASONER_MODEL = "reasoner";
+
     protected void setLLMEngine(String model, String ontologyShortName) {
+        this.currentCache = null;
+        if (REASONER_MODEL.equals(model)) {
+            // No cache: ELK answers in milliseconds. The batching paths skip any non-LLMEngine.
+            this.cacheModel = null;
+            llmQueryEngineForT = new ELEngine(groundTruthOntology);
+            System.out.println("Oracle: ELK on the target ontology (no LLM)");
+            return;
+        }
         // Bound here, not in setup(), so the cache and the engine can only ever
         // be resolved from one and the same model string.
         this.cacheModel = model;
-        this.currentCache = null;
         WorkloadManager workloadManager = new WorkloadManagerImpl(model, system, maxTokens, queryFormat, ontologyShortName, cacheManager);
         switch (queryFormat) {
             case "manchester" ->
