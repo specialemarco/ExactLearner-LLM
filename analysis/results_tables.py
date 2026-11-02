@@ -228,13 +228,12 @@ def n_note(groups, basesets=BASESETS):
 
 
 def caption_for(groups, precomp, epsilons=None, basesets=BASESETS):
-    """"nlp-advanced, $\\epsilon$=0.2, precomp=False, n=10 runs per row", from the runs
+    """"$\\epsilon$=0.2, precomp=False, n=10 runs per row", from the runs
     in groups [(title, [runs per base set])]. precomp=None leaves it out."""
     runs = [r for _, per_baseset in groups for rs in per_baseset for r in rs or []]
-    prompt = ", ".join(sorted({r["prompt"] for r in runs}))
     # Passed in when an arm may have lost every run at some epsilon.
     eps = ", ".join(f"{e:g}" for e in sorted(epsilons or {r["epsilon"] for r in runs}))
-    caption = rf"{prompt}, $\epsilon$={eps}" + ("" if precomp is None else f", precomp={precomp}")
+    caption = rf"$\epsilon$={eps}" + ("" if precomp is None else f", precomp={precomp}")
     if n_note(groups, basesets):
         caption += f", {n_note(groups, basesets)}"
     pre = [r for r in runs if r["precomp"]]
@@ -258,17 +257,24 @@ def frame(rows, columns):
     return pd.DataFrame(rows, index=pd.MultiIndex.from_tuples(columns)).T
 
 
-def styled_tabular(frame, css=None, corner=None):
+def styled_tabular(frame, css=None, corner=None, group_gap=None):
     """A frame of LaTeX cells as a booktabs tabular. Grouped labels become \\multirow and
     \\multicolumn; added here: bold heads, a \\cmidrule under each grouped head and
-    \\addlinespace between \\multirow groups. corner: head over the last index column."""
+    \\addlinespace between \\multirow groups. corner: head over the last index column.
+    group_gap: extra space (a TeX length) between the top-level column groups."""
     frame = frame.copy()
     frame.index.names = [None] * frame.index.nlevels
     frame.columns.names = [None] * (frame.columns.nlevels - 1) + [corner]
     styler = frame.style.map_index(lambda v: "textbf:--rwrap;" if v else "", axis="columns")
     if css is not None:
         styler = styler.apply(lambda _: css, axis=None)
-    cols = "c" * (frame.index.nlevels - 1) + "l" + "r" * frame.columns.size
+    cols = "c" * (frame.index.nlevels - 1) + "l"
+    tops = frame.columns.get_level_values(0) if frame.columns.nlevels > 1 else [None] * frame.columns.size
+    for i, top in enumerate(tops):
+        # @{} replaces both columns' \tabcolsep, so they are put back.
+        if group_gap and i and top != tops[i - 1]:
+            cols += rf"@{{\hspace{{\dimexpr 2\tabcolsep + {group_gap}\relax}}}}"
+        cols += "r"
     tex = styler.to_latex(hrules=True, column_format=f"@{{}}{cols}@{{}}",
                           multirow_align="c", multicol_align="c")
     out, in_header, groups = [], True, 0
@@ -424,15 +430,15 @@ def eps_scores(by_eps, model, samplers, basesets):
 
 def eps_column_latex(by_eps, model="mistral", basesets=BASESETS):
     """Table 3: quality per base set and epsilon, a column group per sampler.
-    by_eps: {epsilon: load(epsilon)}, rows in its order. Bold is each metric's best,
-    shaded the highest f1_score(), both compared as printed so ties share it."""
+    by_eps: {epsilon: load(epsilon)}, rows in its order. Bold is each metric's best per
+    sampler, shaded the highest f1_score(), both compared as printed so ties share it."""
     samplers = [s for s in SAMPLERS if any((b, model, s, False) in results
                                            for results in by_eps.values() for b in basesets)]
     means, cis = eps_scores(by_eps, model, samplers, basesets)
     printed = means.round(3)
 
-    # Best per base set and metric, over both samplers and every epsilon.
-    best = printed.T.groupby(level=[1, 2]).transform("max").T.groupby(level=0).transform("max")
+    # Best per base set, sampler and metric, over every epsilon.
+    best = printed.groupby(level=0).transform("max")
     f1 = pd.DataFrame({s: printed[s].apply(
         lambda row: round(f1_score(dict(zip(QUALITY, row))), 3) if row.notna().all() else None, axis=1)
         for s in printed.columns.levels[0]})
@@ -446,11 +452,11 @@ def eps_column_latex(by_eps, model="mistral", basesets=BASESETS):
                runs_per_baseset(results, model, sampler, False, basesets))
               for sampler in samplers for epsilon, results in by_eps.items()]
     caption = f"{MODELS.get(model, model)}, " + caption_for(groups, False, epsilons=by_eps, basesets=basesets)
-    caption += (". Bold is each metric's best score within a base set; shaded is the"
+    caption += (". Bold is each metric's best score per sampler within a base set; shaded is the"
                 " setting with the highest mean of its macro and micro F1, each the"
                 " harmonic mean of the precision and recall shown")
     caption += rf". Every 95\% t interval is within $\pm${cis.max().max():.3f}"
-    return float_env(styled_tabular(table, css, corner=r"$\epsilon$"),
+    return float_env(styled_tabular(table, css, corner=r"$\epsilon$", group_gap="1.5em"),
                      caption, "table:quality-by-eps", small=True)
 
 
