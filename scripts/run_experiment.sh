@@ -179,6 +179,11 @@ cp -r target/classes "$JOB_CLASSES"
 [[ -f "$JOB_CLASSES/${LEARNER_MAIN_CLASS//.//}.class" ]] ||
   die "the copy of target/classes has no $LEARNER_MAIN_CLASS; was a rebuild running? Resubmit"
 CLASSES_BUILT=$(date -r "$JOB_CLASSES/${LEARNER_MAIN_CLASS//.//}.class" '+%Y-%m-%d %H:%M')
+CODE_VERSION="unknown"
+if command -v git >/dev/null && git rev-parse --git-dir >/dev/null 2>&1; then
+  CODE_VERSION=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+  git diff --quiet -- src scripts pom.xml 2>/dev/null || CODE_VERSION="${CODE_VERSION}+dirty"
+fi
 
 #------------------------- GPU Check -------------------------------------------------
 
@@ -234,6 +239,7 @@ echo "ELK unlock          : $EXACTLEARNER_ELK_UNLOCK, every $EXACTLEARNER_ELK_UN
 echo "Temperature         : $TEMPERATURE"
 echo "Java heap           : $JAVA_HEAP"
 echo "Java classes        : built $CLASSES_BUILT, copied to $JOB_CLASSES"
+echo "Code version        : $CODE_VERSION"
 echo "GPUs                : $GPU_NAMES (tensor parallel $TENSOR_PARALLEL)"
 echo "Software            : $VERSIONS"
 echo "Server              : port $PORT, log $SERVER_LOG"
