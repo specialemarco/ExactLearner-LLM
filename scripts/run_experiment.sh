@@ -106,7 +106,7 @@ data.setdefault("schema_version", 1)
 data.setdefault("job_id", os.environ.get("SLURM_JOB_ID"))
 data.setdefault("model", os.environ.get("EXACTLEARNER_MODEL"))
 data.setdefault("arm", os.environ.get("EXACTLEARNER_ARM"))
-data.setdefault("config", pathlib.Path(cfg_path).stem if cfg_path else None)
+data.setdefault("config", os.environ.get("EXACTLEARNER_CONFIG_NAME") or (pathlib.Path(cfg_path).stem if cfg_path else None))
 data.setdefault("code_version", os.environ.get("EXACTLEARNER_CODE_VERSION"))
 data.setdefault("run_tag", os.environ.get("EXACTLEARNER_RUN_TAG"))
 data["exit_code"] = exit_code
@@ -296,9 +296,12 @@ export EXACTLEARNER_LLM_URL="http://localhost:$PORT/api/generate"   # Read by th
 SERVER_LOG="$LOG_DIR/server-$SLURM_JOB_ID.log"
 BANNER="*********************************************************************************"
 echo "$BANNER"
-echo "ExactLearner-LLM: $MODEL_NAME on $(basename "$CONFIG" .yml)"
+echo "ExactLearner-LLM: $MODEL_NAME on ${EXACTLEARNER_CONFIG_NAME:-$(basename "$CONFIG" .yml)}"
 echo "$BANNER"
-echo "Config              : $CONFIG"
+echo "Config              : $CONFIG${EXACTLEARNER_CONFIG_NAME:+ (as $EXACTLEARNER_CONFIG_NAME)}"
+if [[ -n "${EXACTLEARNER_PROMPT:-}" || -n "${EXACTLEARNER_EPSILON:-}" || -n "${EXACTLEARNER_DELTA:-}" ]]; then
+  echo "Overrides           : prompt=${EXACTLEARNER_PROMPT:-<yaml>} epsilon=${EXACTLEARNER_EPSILON:-<yaml>} delta=${EXACTLEARNER_DELTA:-<yaml>}"
+fi
 echo "Model               : $EXACTLEARNER_MODEL ($MODEL_PATH)"
 echo "Run tag             : $EXACTLEARNER_RUN_TAG"
 echo "Launcher            : $LEARNER_MAIN_CLASS"

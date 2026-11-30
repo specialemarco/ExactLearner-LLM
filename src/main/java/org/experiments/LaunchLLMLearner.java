@@ -3,6 +3,7 @@ package org.experiments;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.configurations.Configuration;
+import org.configurations.PromptPreset;
 import org.exactlearner.engine.AxiomSimplifier;
 import org.exactlearner.engine.ELEngine;
 import org.exactlearner.engine.LLMEngine;
@@ -167,17 +168,56 @@ public class LaunchLLMLearner extends LaunchLearner {
         return List.of(override);
     }
 
+    public static final String EPSILON_ENV = "EXACTLEARNER_EPSILON";
+    public static final String DELTA_ENV = "EXACTLEARNER_DELTA";
+    public static final String PROMPT_ENV = "EXACTLEARNER_PROMPT";
+    public static final String CONFIG_NAME_ENV = "EXACTLEARNER_CONFIG_NAME";
+
+    private static Double parsePositiveProbability(String envName) {
+        String raw = System.getenv(envName);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        double v;
+        try {
+            v = Double.parseDouble(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(envName + "=" + raw + " is not a number");
+        }
+        if (!(v > 0.0 && v < 1.0)) {
+            throw new IllegalArgumentException(envName + "=" + raw + " must be strictly between 0 and 1");
+        }
+        return v;
+    }
+
     protected void loadConfiguration(String fileName) {
         Configuration config = new YAMLConfigLoader().getConfig(fileName, Configuration.class);
         //choose configuration from file here:
         models = resolveModels(config.getModels());
         system = config.getSystem();
         queryFormat = config.getQueryFormat();
+        PromptPreset.Spec promptOverride = PromptPreset.resolve(System.getenv(PROMPT_ENV));
+        if (promptOverride != null) {
+            system = promptOverride.system();
+            queryFormat = promptOverride.queryFormat();
+            System.out.println("prompt = " + promptOverride.name() + " (from " + PROMPT_ENV
+                    + ", queryFormat=" + queryFormat + ")");
+        }
         ontologies = config.getOntologies();
         maxTokens = config.getMaxTokens();
         // They size the PAC sample budget, which every sampler draws against.
         if (config.getEpsilon() != null) epsilon = config.getEpsilon();
         if (config.getDelta() != null) delta = config.getDelta();
+        Double epsOverride = parsePositiveProbability(EPSILON_ENV);
+        if (epsOverride != null) {
+            epsilon = epsOverride;
+            System.out.println("epsilon override = " + epsilon + " (from " + EPSILON_ENV + ")");
+        }
+        Double deltaOverride = parsePositiveProbability(DELTA_ENV);
+        if (deltaOverride != null) {
+            delta = deltaOverride;
+            System.out.println("delta override = " + delta + " (from " + DELTA_ENV + ")");
+        }
         System.out.println("epsilon = " + epsilon + ", delta = " + delta);
         hypothesisSizes = ontologies.stream().map(Pac::hypothesisSize).collect(Collectors.toList());
     }
@@ -452,10 +492,16 @@ public class LaunchLLMLearner extends LaunchLearner {
         if (!runSummary.isEnabled()) {
             return;
         }
-        String cfgName = currentConfigFile == null ? null : new File(currentConfigFile).getName().replaceFirst("\\.yml$", "");
+        String envCfgName = System.getenv(CONFIG_NAME_ENV);
+        String cfgName = (envCfgName != null && !envCfgName.isBlank())
+                ? envCfgName.trim()
+                : (currentConfigFile == null ? null : new File(currentConfigFile).getName().replaceFirst("\\.yml$", ""));
         String baseTag = PacloDataset.baseSetTag(ontology);
         String baseset = baseTag.isEmpty() ? null : baseTag.toUpperCase(Locale.ROOT);
-        String prompt = cfgName == null ? null : cfgName.replaceFirst("^c[0-9]+-", "").replaceFirst("-eps[0-9.]+(-delta[0-9.]+)?$", "");
+        String envPrompt = System.getenv(PROMPT_ENV);
+        String prompt = (envPrompt != null && !envPrompt.isBlank())
+                ? envPrompt.trim().toLowerCase(Locale.ROOT)
+                : (cfgName == null ? null : cfgName.replaceFirst("^c[0-9]+-", "").replaceFirst("-eps[0-9.]+(-delta[0-9.]+)?$", ""));
         runSummary.put("job_id", System.getenv("SLURM_JOB_ID"))
                 .put("code_version", System.getenv(RunSummary.CODE_VERSION_ENV))
                 .put("config", cfgName)

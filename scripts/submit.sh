@@ -9,9 +9,16 @@
 #   scripts/submit.sh <model> <config> [name=value ...]
 #   scripts/submit.sh mistral-7b owl2bench/c2-nlp-advanced sampler=weighted repeats=10
 #
-# <model> is scripts/models/<model>.env. <config> is a path, or a name under
+# <model> is scripts/models/<model>.env. <config> is c1|c2|c3 (shorthand for
+# owl2bench/c{1,2,3}-nlp-advanced), a path, or a name under
 # src/main/java/org/configurations/experiments without the .yml. Parameters,
 # first value the default:
+#
+#   epsilon=<E>                 override PAC epsilon (0 < E < 1) without copying YAML
+#   delta=<D>                   override PAC delta (0 < D < 1) without copying YAML
+#   prompt=<preset>             override system prompt & queryFormat: nlp-advanced,
+#                               nlp-simple, nlp-nofalse, nlp-statement,
+#                               manchester-advanced, manchester-simple
 #
 #   precomp=false|true|reuse|only
 #                               reuse: repeats replay the first one's precomputation;
@@ -46,7 +53,18 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 #------------------------- Model and Config ------------------------------------------
 
 MODEL="$1"
-CONFIG="src/main/java/org/configurations/experiments/$2.yml"
+CFG_ARG="$2"
+case "$CFG_ARG" in
+  c1|c2|c3) CONFIG="src/main/java/org/configurations/experiments/owl2bench/$CFG_ARG-nlp-advanced.yml" ;;
+  *)
+    if [[ -f "$CFG_ARG" ]]; then
+      CONFIG="$CFG_ARG"
+    else
+      CONFIG="src/main/java/org/configurations/experiments/${CFG_ARG%.yml}.yml"
+    fi
+    ;;
+esac
+[[ -f "$CONFIG" ]] || die "no such config: $CONFIG (from '$CFG_ARG')"
 shift 2
 
 #------------------------- Parameters ------------------------------------------------
@@ -79,6 +97,14 @@ for arg in "$@"; do
     temperature=*)                  export EXACTLEARNER_TEMPERATURE="$value" ;;
     sysprompt=system)               ;;
     sysprompt=user)                 export EXACTLEARNER_SYSTEM_IN_USER=true ;;
+    epsilon=*)                      [[ "$value" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$value" 'BEGIN { exit !(v + 0 > 0 && v + 0 < 1) }' \
+                                      || die "epsilon=$value must be strictly between 0 and 1"
+                                    export EXACTLEARNER_EPSILON="$value" ;;
+    delta=*)                        [[ "$value" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$value" 'BEGIN { exit !(v + 0 > 0 && v + 0 < 1) }' \
+                                      || die "delta=$value must be strictly between 0 and 1"
+                                    export EXACTLEARNER_DELTA="$value" ;;
+    prompt=nlp-advanced|prompt=nlp-simple|prompt=nlp-nofalse|prompt=nlp-statement|prompt=manchester-advanced|prompt=manchester-simple)
+                                    export EXACTLEARNER_PROMPT="$value" ;;
     *) die "bad parameter: $arg" ;;
   esac
 done
@@ -154,26 +180,58 @@ esac
 [[ "$PRECOMP_ONLY" == true ]] && VARIANT="-only"
 [[ -n "$VARIANT" ]] && ARM="${ARM}_${VARIANT#-}"
 
-#------------------------- Epsilon Tag -----------------------------------------------
+#------------------------- Config Name & Epsilon Tag ---------------------------------
 
-# Epsilon is set in the config, and a *-eps<E> config name gives it its own log
-# folder, but not its own results/ files: those are named without
-# the config, so a non-default epsilon (the launcher's is 0.2) tags the run.
-EPSILON=$(awk '$1 == "epsilon:" { print $2 }' "$CONFIG")
+# Effective epsilon and delta: CLI overrides beat the YAML config.
+CFG_STEM="$(basename "$CONFIG" .yml)"
+YAML_EPSILON=$(awk '$1 == "epsilon:" { print $2 }' "$CONFIG")
+YAML_DELTA=$(awk '$1 == "delta:" { print $2 }' "$CONFIG")
+EPSILON="${EXACTLEARNER_EPSILON:-$YAML_EPSILON}"
+DELTA="${EXACTLEARNER_DELTA:-$YAML_DELTA}"
+
+# Canonical folder name under logs/<model>/<arm>/<config>/: unchanged when no
+# config override is passed; matches existing c{1,2,3}-<prompt>[-eps<E>][-delta<D>]
+# naming when epsilon=, delta=, or prompt= overrides are used.
+LOG_CONFIG="$CFG_STEM"
+if [[ -n "${EXACTLEARNER_PROMPT:-}" || -n "${EXACTLEARNER_EPSILON:-}" || -n "${EXACTLEARNER_DELTA:-}" ]]; then
+  BASE_PREFIX=""
+  REST="$CFG_STEM"
+  if [[ "$CFG_STEM" =~ ^(c[0-9]+-)(.+)$ ]]; then
+    BASE_PREFIX="${BASH_REMATCH[1]}"
+    REST="${BASH_REMATCH[2]}"
+  fi
+  PROMPT_PART="${EXACTLEARNER_PROMPT:-$(printf '%s' "$REST" | sed -E 's/-eps[0-9.]+(-delta[0-9.]+)?$//')}"
+  LOG_CONFIG="${BASE_PREFIX}${PROMPT_PART}"
+  if [[ -n "$EPSILON" ]] && awk -v e="$EPSILON" 'BEGIN { exit !(e + 0 != 0.2) }'; then
+    LOG_CONFIG="${LOG_CONFIG}-eps${EPSILON}"
+  fi
+  if [[ -n "${EXACTLEARNER_DELTA:-}" ]] && {
+      [[ -n "$EPSILON" ]] && awk -v e="$EPSILON" 'BEGIN { exit !(e + 0 != 0.2) }' ||
+      awk -v d="$DELTA" 'BEGIN { exit !(d + 0 != 0.1) }'
+  }; then
+    LOG_CONFIG="${LOG_CONFIG}-delta${DELTA}"
+  fi
+fi
+
+# Non-default epsilon tags results/ontologies/ filenames so runs do not collide.
 EPS_TAG=""
 if [[ -n "$EPSILON" ]] && awk -v e="$EPSILON" 'BEGIN { exit !(e + 0 != 0.2) }'; then
   EPS_TAG="-eps$EPSILON"
+fi
+if [[ -n "${EXACTLEARNER_DELTA:-}" ]] && awk -v d="$DELTA" 'BEGIN { exit !(d + 0 != 0.1) }'; then
+  EPS_TAG="${EPS_TAG}-delta$DELTA"
 fi
 
 #------------------------- Log Folder ------------------------------------------------
 
 export EXACTLEARNER_ARM="$ARM"
-export EXACTLEARNER_LOG_DIR="logs/$MODEL_NAME/$ARM/$(basename "$CONFIG" .yml)"
+export EXACTLEARNER_CONFIG_NAME="$LOG_CONFIG"
+export EXACTLEARNER_LOG_DIR="logs/$MODEL_NAME/$ARM/$LOG_CONFIG"
 mkdir -p "$EXACTLEARNER_LOG_DIR"   # sbatch does not create it, and the job fails at launch
 
 #------------------------- Submission Summary ----------------------------------------
 
-echo "$MODEL_NAME ($MODEL) | $CONFIG | ${GPUS} tp=${TENSOR_PARALLEL} batch=${EXACTLEARNER_BATCH_SIZE} time=$WALLTIME mem=$MEMORY"
+echo "$MODEL_NAME ($MODEL) | $LOG_CONFIG ($CONFIG) | ${GPUS} tp=${TENSOR_PARALLEL} batch=${EXACTLEARNER_BATCH_SIZE} time=$WALLTIME mem=$MEMORY"
 echo "logs -> $EXACTLEARNER_LOG_DIR/"
 
 #------------------------- sbatch Call -----------------------------------------------
