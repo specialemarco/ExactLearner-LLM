@@ -200,6 +200,12 @@ public class LaunchLLMLearner extends LaunchLearner {
     public static final String PRECOMP_ENV = "EXACTLEARNER_PRECOMP";
 
     /**
+     * Set to "true" to stop after precomputation and its evaluation, before the
+     * loop: the hypothesis is then precomputation's alone. Implies PRECOMP_ENV.
+     */
+    public static final String PRECOMP_ONLY_ENV = "EXACTLEARNER_PRECOMP_ONLY";
+
+    /**
      * Optional 2nd CLI arg. Runs Baris's Macro/Micro Precision/Recall evaluation
      * after each model finishes. Off here so the plain PAC arm is unchanged;
      * LaunchLLMLearnerAInduced defaults it on, as it always evaluated.
@@ -212,7 +218,8 @@ public class LaunchLLMLearner extends LaunchLearner {
         if (args.length > 1) {
             evaluateAfterRun = Boolean.parseBoolean(args[1]);
         }
-        System.out.println("precomputation = " + isPrecomputationEnabled() + " (" + PRECOMP_ENV + ")");
+        System.out.println("precomputation = " + isPrecomputationEnabled() + " (" + PRECOMP_ENV + ")"
+                + (isPrecomputationOnly() ? ", and nothing else (" + PRECOMP_ONLY_ENV + ")" : ""));
         System.out.println("evaluateAfterRun = " + evaluateAfterRun);
         // Checked here, not at first use: an arm the launcher class cannot
         // honour must fail before the model loads, not two hours into the loop.
@@ -227,6 +234,11 @@ public class LaunchLLMLearner extends LaunchLearner {
         if (samplerRefresh() != SamplerRefresh.OFF && samplerArm() == SamplerArm.PAC) {
             throw new IllegalStateException(SAMPLER_REFRESH_ENV + "=" + samplerRefresh()
                     + " refreshes the A-induced sampler's weights; the uniform PAC sampler has none.");
+        }
+        if (samplerRefresh().onPrecomputation() && (!isPrecomputationEnabled() || isPrecomputationOnly())) {
+            throw new IllegalStateException(SAMPLER_REFRESH_ENV + "=" + samplerRefresh()
+                    + " refreshes after precomputation and before the loop, so it needs "
+                    + PRECOMP_ENV + "=true and no " + PRECOMP_ONLY_ENV + ".");
         }
         // Under GLOBAL a round without a counterexample has emptied the run's pot,
         // so the retry after the refresh would end at once.
@@ -337,14 +349,17 @@ public class LaunchLLMLearner extends LaunchLearner {
      *   FAILED_ROUND    after a round finds none, then the round is retried once,
      *                   as paclo's LearningFrameworkSubsumption.getCounterExample().
      *   BOTH            both of the above.
+     *   PRECOMPUTATION  once, after precomputation, so the loop starts from weights that
+     *                   know what precomputation learned; then never. Not in paclo.
      */
     public static final String SAMPLER_REFRESH_ENV = "EXACTLEARNER_SAMPLER_REFRESH";
 
     public enum SamplerRefresh {
-        OFF, COUNTEREXAMPLE, FAILED_ROUND, BOTH;
+        OFF, COUNTEREXAMPLE, FAILED_ROUND, BOTH, PRECOMPUTATION;
 
         boolean onCounterexample() { return this == COUNTEREXAMPLE || this == BOTH; }
         boolean onFailedRound()    { return this == FAILED_ROUND || this == BOTH; }
+        boolean onPrecomputation() { return this == PRECOMPUTATION; }
     }
 
     private SamplerRefresh samplerRefresh = null;
@@ -366,9 +381,11 @@ public class LaunchLLMLearner extends LaunchLearner {
                 return samplerRefresh = SamplerRefresh.FAILED_ROUND;
             case "both":
                 return samplerRefresh = SamplerRefresh.BOTH;
+            case "precomp": case "precomputation":
+                return samplerRefresh = SamplerRefresh.PRECOMPUTATION;
             default:
                 throw new IllegalArgumentException(SAMPLER_REFRESH_ENV + "=" + raw
-                        + " is not a refresh mode. Expected off, counterexample, failed-round or both.");
+                        + " is not a refresh mode. Expected off, counterexample, failed-round, both or precomp.");
         }
     }
 
@@ -539,9 +556,10 @@ public class LaunchLLMLearner extends LaunchLearner {
             case "manchester" ->
                     llmQueryEngineForT = new LLMEngine(groundTruthOntology, myManager, workloadManager,
                             new OWLParser(groundTruthOntology), new AxiomSimplifier(elQueryEngineForH, conceptRelation));
-            case "nlp" ->
+            case "nlp", "nlp-statement" ->
                     llmQueryEngineForT = new NLPLLMEngine(groundTruthOntology, myManager, workloadManager,
-                            new OWLParser(groundTruthOntology), new AxiomSimplifier(elQueryEngineForH, conceptRelation));
+                            new OWLParser(groundTruthOntology), new AxiomSimplifier(elQueryEngineForH, conceptRelation),
+                            queryFormat.equals("nlp-statement"));
             default -> throw new IllegalStateException("Unexpected value: " + queryFormat);
         }
     }
@@ -747,6 +765,11 @@ public class LaunchLLMLearner extends LaunchLearner {
      */
     protected boolean isPrecomputationEnabled() {
         String raw = System.getenv(PRECOMP_ENV);
+        return isPrecomputationOnly() || raw != null && raw.trim().equalsIgnoreCase("true");
+    }
+
+    protected boolean isPrecomputationOnly() {
+        String raw = System.getenv(PRECOMP_ONLY_ENV);
         return raw != null && raw.trim().equalsIgnoreCase("true");
     }
 
@@ -908,6 +931,19 @@ public class LaunchLLMLearner extends LaunchLearner {
             evaluateIfRequested("after precomputation");
             System.out.println("Precomputation evaluation time (ms): "
                     + (System.currentTimeMillis() - precomputedAt));
+            if (isPrecomputationOnly()) {
+                // The run still ends as a finished one: hypothesis saved, stats
+                // printed, and evaluated again (~4 s), which results_tables.py
+                // reads as the end of the precomputation's evaluation.
+                System.out.println("PRECOMPUTATION ONLY: stopping before the learning loop ("
+                        + PRECOMP_ONLY_ENV + ").");
+                return;
+            }
+            if (samplerRefresh().onPrecomputation()) {
+                // Counted in the loop's time, not the precomputation's. A resume
+                // redoes it, then restoreSamplerPosition() rebuilds from snapshot 0.
+                refreshSampler(0, "after precomputation");
+            }
         } else {
             int startingAxioms = hypothesisOntology == null ? 0 : hypothesisOntology.getLogicalAxiomCount();
             System.out.println("SKIPPING precomputation() — the loop starts from "

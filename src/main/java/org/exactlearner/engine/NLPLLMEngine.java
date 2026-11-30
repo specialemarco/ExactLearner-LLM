@@ -6,12 +6,22 @@ import org.semanticweb.owlapi.model.OWLOntology;
 import org.semanticweb.owlapi.model.OWLOntologyManager;
 
 public class NLPLLMEngine extends LLMEngine {
+    // queryFormat nlp-statement: "Every X is a Y." in place of "Can X be considered a
+    // subcategory of 'Y'?", whose "can ... be considered" invites a True.
+    private final boolean statement;
+
     public NLPLLMEngine(OWLOntology ontology, OWLOntologyManager manager, WorkloadManager workloadManager) {
         super(ontology, manager, workloadManager);
+        this.statement = false;
     }
 
     public NLPLLMEngine(OWLOntology ontology, OWLOntologyManager manager, WorkloadManager workloadManager, OWLParser parser, AxiomSimplifier simplifier) {
+        this(ontology, manager, workloadManager, parser, simplifier, false);
+    }
+
+    public NLPLLMEngine(OWLOntology ontology, OWLOntologyManager manager, WorkloadManager workloadManager, OWLParser parser, AxiomSimplifier simplifier, boolean statement) {
         super(ontology, manager, workloadManager, parser, simplifier);
+        this.statement = statement;
     }
 
     // Overrides buildMessage rather than runTaskAndGetResult so that queryFor()
@@ -28,6 +38,9 @@ public class NLPLLMEngine extends LLMEngine {
             var parts = message.split(" SubClassOf ", 2);
             String pt1 = addExtraSemantic(parts[0]);
             String pt2 = addExtraSemantic(parts[1]);
+            if (statement) {
+                return asStatement(pt1, pt2);
+            }
             return "Can " + pt1 + " be considered a subcategory of '" + pt2 + "'?";
         } else if (message.contains(" and ")) {
             var parts = message.split(" and ", 2);
@@ -40,5 +53,16 @@ public class NLPLLMEngine extends LLMEngine {
         } else {
             return message;
         }
+    }
+
+    static String asStatement(String sub, String sup) {
+        String subject = sub.startsWith("something ") ? "Everything " + sub.substring("something ".length())
+                : "Every " + sub;
+        String object = sup.startsWith("something ") ? sup : article(sup) + " " + sup;
+        return subject + " is " + object + ".";
+    }
+
+    private static String article(String noun) {
+        return !noun.isEmpty() && "aeiouAEIOU".indexOf(noun.charAt(0)) >= 0 ? "an" : "a";
     }
 }

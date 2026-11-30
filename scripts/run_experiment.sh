@@ -51,6 +51,8 @@ TEMPERATURE="${EXACTLEARNER_TEMPERATURE:-${TEMPERATURE:-0}}"
 if awk -v t="$TEMPERATURE" 'BEGIN { exit !(t + 0 != 0) }'; then
   MODEL_NAME="$MODEL_NAME-t$TEMPERATURE"
 fi
+# Same reason: the cache key holds the system prompt, not where it was put.
+[[ "${EXACTLEARNER_SYSTEM_IN_USER:-false}" == true ]] && MODEL_NAME="$MODEL_NAME-sysuser"
 
 #------------------------- Notify and Clean Up on Exit -------------------------------
 
@@ -133,6 +135,7 @@ export EXACTLEARNER_SAMPLER_REFRESH="${EXACTLEARNER_SAMPLER_REFRESH:-off}"
 export EXACTLEARNER_MAX_SAMPLES="${EXACTLEARNER_MAX_SAMPLES:-0}"
 export EXACTLEARNER_PRECOMP="${EXACTLEARNER_PRECOMP:-false}"
 export EXACTLEARNER_PRECOMP_REUSE="${EXACTLEARNER_PRECOMP_REUSE:-false}"
+export EXACTLEARNER_PRECOMP_ONLY="${EXACTLEARNER_PRECOMP_ONLY:-false}"
 export EXACTLEARNER_SEED="${EXACTLEARNER_SEED:-0}"   # 0 reproduces earlier single runs
 
 #------------------------- Learner Selection -----------------------------------------
@@ -224,7 +227,7 @@ echo "Model               : $EXACTLEARNER_MODEL ($MODEL_PATH)"
 echo "Run tag             : $EXACTLEARNER_RUN_TAG"
 echo "Launcher            : $LEARNER_MAIN_CLASS"
 echo "Sampler             : $EXACTLEARNER_SAMPLER, seed $EXACTLEARNER_SEED"
-echo "Precomputation      : $EXACTLEARNER_PRECOMP (reuse $EXACTLEARNER_PRECOMP_REUSE)"
+echo "Precomputation      : $EXACTLEARNER_PRECOMP (reuse $EXACTLEARNER_PRECOMP_REUSE, only $EXACTLEARNER_PRECOMP_ONLY)"
 echo "Budget              : $EXACTLEARNER_BUDGET_MODE, refresh $EXACTLEARNER_SAMPLER_REFRESH, cap $EXACTLEARNER_MAX_SAMPLES, resume $EXACTLEARNER_RESUME"
 echo "Batching            : size $EXACTLEARNER_BATCH_SIZE, decompose $EXACTLEARNER_BATCH_DECOMPOSE, unsaturate $EXACTLEARNER_BATCH_UNSATURATE"
 echo "ELK unlock          : $EXACTLEARNER_ELK_UNLOCK, every $EXACTLEARNER_ELK_UNLOCK_INTERVAL queries"
@@ -254,6 +257,9 @@ SERVER_ARGS=(--model "$MODEL_PATH" --port "$PORT"
              --disable-custom-all-reduce)   # no NVLink: little gain, and its P2P probe can hang
 if [[ "${ENFORCE_EAGER:-0}" == 1 ]]; then
   SERVER_ARGS+=(--enforce-eager)
+fi
+if [[ "${EXACTLEARNER_SYSTEM_IN_USER:-false}" == true ]]; then
+  SERVER_ARGS+=(--system-in-user)
 fi
 ( cd "$SERVER_CWD" && exec setsid python3 "$REPO_DIR/scripts/llm_server.py" "${SERVER_ARGS[@]}" ) \
   > "$SERVER_LOG" 2>&1 &

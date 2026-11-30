@@ -21,7 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class OutputNamingTest {
 
-    private static final String ADVANCED = "You are an expert in description logic. Answer carefully and precisely.";
+    // Abridged nlp-advanced prompt: its rule 4 is what names it "advanced".
+    private static final String ADVANCED = "You need to classify the following statements as True or False."
+            + " 4. if you are unsure about the classification, answer with False.";
 
     // ---- the folder-name mapping, independent of the filesystem -------------
 
@@ -157,6 +159,18 @@ public class OutputNamingTest {
     }
 
     /** Writes a dataset folder: expertOntology.owl plus the baseSet that marks it as one. */
+    // A prompt without rule 4 must not overwrite the advanced runs' results.
+    @Test
+    public void aNewPromptGetsItsOwnName(@TempDir Path tmp) throws IOException {
+        String c2 = dataset(tmp, "owl2bench-1-el-class_names_exists_thing");
+        LaunchLLMLearner launcher = new LaunchLLMLearner();
+        launcher.setUpOntologyFolders("nlp", "Classify the statement as True or False.", "mistral", c2);
+        String other = launcher.ontologyFolderH;
+        launcher.setUpOntologyFolders("nlp", ADVANCED, "mistral", c2);
+        assertNotEquals(launcher.ontologyFolderH, other);
+        assertTrue(other.contains("_nlp_prompt"), other);
+    }
+
     private static String dataset(Path tmp, String folder) throws IOException {
         Path dir = tmp.resolve(folder);
         Files.createDirectories(dir);

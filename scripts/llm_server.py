@@ -49,6 +49,7 @@ _token_total = 0
 _gen_seconds = 0.0
 _max_new_tokens = 512
 _temperature = 0.0
+_system_in_user = False
 _trace_file = None
 _started_at = time.time()
 _ready = False          # False until the warmup query has returned
@@ -387,7 +388,8 @@ def build_inputs(system: str, prompt: str):
     merged = f"{system}\n\n{prompt}".strip() if system else prompt
 
     shapes = [[{"role": "user", "content": merged}]]
-    if system:
+    # DeepSeek's advice for R1: no system role, every instruction in the user turn.
+    if system and not _system_in_user:
         shapes.insert(0, [{"role": "system", "content": system},
                           {"role": "user", "content": prompt}])
 
@@ -704,6 +706,10 @@ def main():
     parser.add_argument("--temperature", type=float, default=0.0,
                         help="0 is greedy. Above 0 the answers are sampled, so the "
                              "job names the model (and its cache entries) apart.")
+    parser.add_argument("--system-in-user", action="store_true",
+                        help="Put the system prompt in the user turn instead of the "
+                             "system role. The job names the model apart, as the "
+                             "cache key does not see the difference.")
     parser.add_argument("--max-new-tokens", type=int, default=1024,
                         help="Reasoning budget per query; overrides the client's "
                              "num_predict, which is 2. Generation stops at EOS, "
@@ -724,8 +730,9 @@ def main():
                  "or set EXACTLEARNER_MODEL_PATH.")
 
     global _max_new_tokens, _temperature, _trace_file, _tokenizer, _status_file, _ready
-    global _reasoning_prompt
+    global _reasoning_prompt, _system_in_user
     _max_new_tokens = args.max_new_tokens
+    _system_in_user = args.system_in_user
     _temperature = args.temperature
     _trace_file = args.trace_file
     _status_file = args.status_file

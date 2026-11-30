@@ -42,6 +42,24 @@
                     </excludes>
                 </configuration>
             </plugin>
+            <plugin>
+                <!--
+                  Pinned: unpinned, Maven 3.6 (the cluster module) falls back to
+                  surefire 2.12.4, which cannot run JUnit 5 tests. 3.2.5 is what
+                  Maven 3.9 picks by default, so local runs are unchanged.
+                -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <!--
+                      ELK starts one worker thread per visible core: 256 on a Fox
+                      login node, whose limit is 500 threads per user, so the tests
+                      died with "unable to create native thread". Tests only.
+                    -->
+                    <argLine>-XX:ActiveProcessorCount=4</argLine>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
     <!-- ======================== Dependencies ======================== -->

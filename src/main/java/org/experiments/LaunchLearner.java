@@ -572,6 +572,10 @@ public abstract class LaunchLearner {
         String systemType = "advanced";
         if (system.trim().equals("Answer with only True or False.")) {
             systemType = "base";
+        } else if (!system.contains("if you are unsure about the classification, answer with False")) {
+            // Every prompt before 2026-11-20 is base or has this rule; any other gets its
+            // own name, or it would overwrite those runs' results and precomputation record.
+            systemType = "prompt" + Integer.toHexString(system.trim().hashCode());
         }
         return ontology + "_" + model + "_" + format + "_" + systemType;
     }

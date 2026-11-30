@@ -85,4 +85,15 @@ public class LLMEngineTest {
 
         assertThat(engine.entailed(axiom), is(true));
     }
+
+    // queryFormat nlp-statement, as precomputation asks it and with complex sides.
+    @Test
+    public void testStatementWording() {
+        assertThat(NLPLLMEngine.asStatement("Student", "Person"), is("Every Student is a Person."));
+        assertThat(NLPLLMEngine.asStatement("Lecturer", "Employee"), is("Every Lecturer is an Employee."));
+        assertThat(NLPLLMEngine.asStatement("something that hasPart some Wheel", "Vehicle"),
+                is("Everything that hasPart some Wheel is a Vehicle."));
+        assertThat(NLPLLMEngine.asStatement("Car", "something that hasPart some Wheel"),
+                is("Every Car is something that hasPart some Wheel."));
+    }
 }

@@ -6,7 +6,7 @@
 # $MODEL_ROOT/$MODEL_DIR, a plain folder named after the repository, the layout of
 # the group's shared model folder on Olivia. Run from the repository root on a login
 # node; it submits itself as a small CPU job, since a 32B download takes a while.
-# On Olivia the check and the download both run on accel (see below).
+# On Olivia it submits at once, and the check and the download both run in the job.
 #
 # It first checks that the cluster's vLLM supports the model's architecture (from
 # config.json: the downloaded copy, or Hugging Face), and downloads only if it does.
@@ -80,16 +80,37 @@ set -u
 #------------------------- Olivia: Run on a GPU Node ---------------------------------
 
 # Olivia's vLLM module is built for the aarch64 GH200 nodes and cannot run on the
-# x86 login nodes, so the check runs there in a short srun, and the download job
-# goes to accel too. accel reaches Hugging Face through the cluster proxy.
+# x86 login nodes, so the check needs accel too. The accel queue can take hours, so
+# the check runs inside the submitted job; only --check waits for it, in an srun.
+# accel reaches Hugging Face through the cluster proxy.
 FETCH_SBATCH=()
 if [[ "${CLUSTER:-fox}" == olivia ]]; then
-  FETCH_SBATCH=(--partition=accel --gpus=1)
+  FETCH_SBATCH=(--partition=accel --gpus=1 --mem=16G)   # importing vLLM needs >8G
   if [[ "$(uname -m)" != aarch64 ]]; then
-    echo "Running the check on an accel node..."
-    exec srun --account="$SBATCH_ACCOUNT" "${FETCH_SBATCH[@]}" --time=00:20:00 --mem=16G \
-      "$0" ${ARGS[@]+"${ARGS[@]}"}
+    if $CHECK_ONLY; then
+      echo "Running the check on an accel node..."
+      exec srun --account="$SBATCH_ACCOUNT" "${FETCH_SBATCH[@]}" --time=00:20:00 \
+        "$0" ${ARGS[@]+"${ARGS[@]}"}
+    fi
+    mkdir -p logs/fetch
+    sbatch --account="$SBATCH_ACCOUNT" --time="${FETCH_WALLTIME:-04:00:00}" "${FETCH_SBATCH[@]}" \
+      --export=ALL,EXACTLEARNER_FETCH_JOB=1,EXACTLEARNER_FETCH_CHECK=1 \
+      --output="logs/fetch/$MODEL-%j.log" "$0" ${ARGS[@]+"${ARGS[@]}"}
+    echo "Check and download run in the job; logs -> logs/fetch/$MODEL-<jobid>.log"
+    exit 0
   fi
+fi
+
+# Downloads wait in the accel queue, so the job says when it ends, either way.
+notify_done() {
+  local status=$?
+  local msg="Model fetch done: $MODEL"
+  [[ $status -eq 0 ]] || msg="Model fetch FAILED ($status): $MODEL"
+  curl -s -m 10 -d "$msg" https://ntfy.sh/exact-llm >/dev/null || true
+}
+if [[ -n "${EXACTLEARNER_FETCH_JOB:-}" ]]; then
+  trap notify_done EXIT
+  trap 'exit 143' TERM   # walltime: bash skips EXIT on a fatal signal
 fi
 if ! $NEW; then
   set +u
@@ -113,7 +134,7 @@ check_failed() {
   [[ "$1" == 1 ]] && die "the cluster's vLLM cannot serve $2; not fetching"
   die "could not check $2 (see above); not fetching"
 }
-if [[ -z "${EXACTLEARNER_FETCH_JOB:-}" ]]; then
+if [[ -z "${EXACTLEARNER_FETCH_JOB:-}" || -n "${EXACTLEARNER_FETCH_CHECK:-}" ]]; then
   if $NEW; then
     WRITE=()
     $CHECK_ONLY || WRITE=(--write "$MODEL_ENV" --name "$MODEL")
@@ -142,7 +163,20 @@ TARGET_DIR="${MODEL_ROOT%/}/$MODEL_DIR"
 # Someone else's copy is used as it is, never re-downloaded over: a download at
 # another revision would change it under their runs. A --local-dir download
 # records its commit on the first line of each .metadata file.
-if [[ -f "$TARGET_DIR/config.json" ]]; then
+# config.json lands first, so an interrupted download also needs every indexed shard.
+missing_weights() {
+  local index="$TARGET_DIR/model.safetensors.index.json" f
+  compgen -G "$TARGET_DIR/.cache/huggingface/download/*.incomplete" >/dev/null && return 0
+  [[ -f "$index" ]] || return 1
+  for f in $(grep -o '"[^"]*\.safetensors"' "$index" | tr -d '"' | sort -u); do
+    [[ -f "$TARGET_DIR/$f" ]] || return 0
+  done
+  return 1
+}
+if [[ -f "$TARGET_DIR/config.json" ]] && missing_weights; then
+  [[ -w "$TARGET_DIR" ]] || die "$TARGET_DIR is missing weight files and is not writable; ask its owner ($(stat -c %U "$TARGET_DIR"))"
+  echo "Incomplete download, resuming: $TARGET_DIR"
+elif [[ -f "$TARGET_DIR/config.json" ]]; then
   have=$(head -1 "$TARGET_DIR/.cache/huggingface/download/config.json.metadata" 2>/dev/null || true)
   if [[ -z "$have" ]]; then
     echo "Already present, revision unknown: $TARGET_DIR"
@@ -171,16 +205,6 @@ if [[ -z "${EXACTLEARNER_FETCH_JOB:-}" ]]; then
 fi
 
 #------------------------- Download --------------------------------------------------
-
-# Downloads wait in the accel queue, so say when one ends, either way.
-notify_done() {
-  local status=$?
-  local msg="Model downloaded: $MODEL"
-  [[ $status -eq 0 ]] || msg="Model download FAILED ($status): $MODEL"
-  curl -s -m 10 -d "$msg" https://ntfy.sh/exact-llm >/dev/null || true
-}
-trap notify_done EXIT
-trap 'exit 143' TERM   # walltime: bash skips EXIT on a fatal signal
 
 mkdir -p "$TARGET_DIR"
 echo "Fetching $HF_REPO${HF_REVISION:+ at $HF_REVISION} into $TARGET_DIR"
