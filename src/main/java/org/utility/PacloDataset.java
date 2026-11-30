@@ -23,20 +23,21 @@ import java.util.Set;
  * One PACLO dataset: a target ontology (expertOntology.owl) sitting beside
  * initialOntology.owl and baseSet.
  *
- * All such data lives in data_paclo/ at the repository root, in the same
+ * All such data lives in data/paclo/ at the repository root, in the same
  * layout on every machine. The folder is gitignored -- the data is not ours
  * to publish -- so each of us copies an identical tree in by hand, and
  * configs name datasets relative to it:
  *
- *     data_paclo/owl2bench-1-el-class_names/expertOntology.owl
+ *     data/paclo/owl2bench-1-el-class_names/expertOntology.owl
  *
- * A path pointing at someone else's scratch space is rewritten to data_paclo
- * by resolve(), so an old config still runs here instead of failing on a
- * directory nobody else has.
+ * A path pointing at someone else's scratch space (or the legacy data_paclo/
+ * location) is rewritten to the local copy by resolve(), so old configs still
+ * run here instead of failing on a directory nobody else has.
  */
 public final class PacloDataset {
 
-    public static final String DATA_DIR = "data_paclo";
+    public static final String DATA_DIR = "data/paclo";
+    private static final String LEGACY_DATA_DIR = "data_paclo";
 
     private final File directory;
     private final OWLOntology initialOntology;
@@ -70,12 +71,15 @@ public final class PacloDataset {
         if (p.getNameCount() < 2) {
             return configured;
         }
-        Path relocated = Path.of(DATA_DIR).resolve(p.subpath(p.getNameCount() - 2, p.getNameCount()));
-        if (!relocated.toFile().exists()) {
-            return configured;
+        Path tail = p.subpath(p.getNameCount() - 2, p.getNameCount());
+        for (String dir : new String[]{DATA_DIR, LEGACY_DATA_DIR}) {
+            Path relocated = Path.of(dir).resolve(tail);
+            if (relocated.toFile().exists()) {
+                System.out.println("Data: " + configured + " is not on this machine, reading " + relocated + " instead");
+                return relocated.toString();
+            }
         }
-        System.out.println("Data: " + configured + " is not on this machine, reading " + relocated + " instead");
-        return relocated.toString();
+        return configured;
     }
 
     /**

@@ -24,7 +24,7 @@ public class Configuration {
     public void setModels(List<String> models) { this.models = models; }
 
     public List<String> getOntologies() { return ontologies; }
-    // Datasets are read from data_paclo/, so a path into someone else's scratch
+    // Datasets are read from data/paclo/, so a path into someone else's scratch
     // space is rewritten to the local copy. See PacloDataset.resolve.
     public void setOntologies(List<String> ontologies) {
         this.ontologies = ontologies.stream().map(PacloDataset::resolve).collect(Collectors.toList());

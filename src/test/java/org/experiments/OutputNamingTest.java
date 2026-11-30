@@ -29,11 +29,11 @@ public class OutputNamingTest {
 
     @Test
     public void baseSetTagComesFromTheDatasetFolder() {
-        // The real data_paclo folder names: the exists_* suffixes must win over
+        // The real data/paclo folder names: the exists_* suffixes must win over
         // the class_names they also contain, or C2 and C3 both read as C1.
-        assertEquals("c1", PacloDataset.baseSetTag("data_paclo/owl2bench-1-el-class_names/expertOntology.owl"));
-        assertEquals("c2", PacloDataset.baseSetTag("data_paclo/owl2bench-1-el-class_names_exists_thing/expertOntology.owl"));
-        assertEquals("c3", PacloDataset.baseSetTag("data_paclo/owl2bench-1-el-class_names_exists_partial/expertOntology.owl"));
+        assertEquals("c1", PacloDataset.baseSetTag("data/paclo/owl2bench-1-el-class_names/expertOntology.owl"));
+        assertEquals("c2", PacloDataset.baseSetTag("data/paclo/owl2bench-1-el-class_names_exists_thing/expertOntology.owl"));
+        assertEquals("c3", PacloDataset.baseSetTag("data/paclo/owl2bench-1-el-class_names_exists_partial/expertOntology.owl"));
     }
 
     /** A bare filename has no parent folder; this used to throw NullPointerException. */

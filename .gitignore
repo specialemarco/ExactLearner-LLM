@@ -121,6 +121,7 @@ nb-configuration.xml
 ##############################
 
 # PACLO datasets: not ours to publish, same layout on every machine
+/data/paclo/
 /data_paclo/
 *.md
 logs/

@@ -12,7 +12,7 @@ The structure of the repository is as follows:
 - `src/main/java/exactlearner` contains the code of the ExactLearner+LLM tool.
 - `src/main/java/experiments` contains the code for the experiments.
 - `data/ontologies` contains the ontologies used in the experiments (the OWL2Bench/PACLO
-  datasets live separately in the gitignored `data_paclo/`).
+  datasets live separately in the gitignored `data/paclo/`).
 - `results/ontologies` contains the learnt ontologies.
 - `analysis` contains the metrics computed over the learnt ontologies.
 
@@ -648,7 +648,7 @@ The flat names still work and are untouched. Be aware they mislead: every
 `mistral-owl2bench-*.yml` at the top level actually serves **deepseek-r1-32b** —
 the `mistral-` prefix predates the model change. Prefer `owl2bench/`.
 
-The OWL2Bench/PACLO configs read from `data_paclo/`, which is gitignored and must
+The OWL2Bench/PACLO configs read from `data/paclo/`, which is gitignored and must
 be staged by hand.
 
 > **Note:** `EXACTLEARNER_LLM_URL` names the `/api/generate` endpoint of

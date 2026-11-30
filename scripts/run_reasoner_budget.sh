@@ -11,7 +11,7 @@
 #   SEEDS="11 12 13" scripts/run_reasoner_budget.sh
 #   CONFIGS=c2-nlp-advanced-eps0.001 ARMS=paclo:counterexample scripts/run_reasoner_budget.sh
 #
-# Needs a Java 17 build (mvn -o clean compile) and data_paclo/. Runs locally, three at
+# Needs a Java 17 build (mvn -o clean compile) and data/paclo/. Runs locally, three at
 # a time, 2 s to 6 min each. Logs go where results_tables.py reads them:
 # logs/reasoner/<arm>/<config>/exactlnr-seed<N>.log; a finished run is skipped.
 

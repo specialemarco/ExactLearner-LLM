@@ -10,7 +10,7 @@
 #   scripts/run_reasoner_oracle.sh            # every base set, three in parallel
 #   scripts/run_reasoner_oracle.sh c2         # one base set
 #
-# Needs a Java 17 build (mvn -o clean compile) and data_paclo/. Logs go where
+# Needs a Java 17 build (mvn -o clean compile) and data/paclo/. Logs go where
 # results_tables.py reads them, logs/reasoner/<arm>/<config>/exactlnr-local1.log, and
 # a run whose log already says it finished is skipped. Each hypothesis is stored
 # without the ABox in results/reasoner-oracle/<config>/<run tag>.owl.

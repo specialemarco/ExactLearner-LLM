@@ -191,7 +191,7 @@ def main():
                          "derived from its job id, so take it from that job's "
                          "\"Server port:\" line rather than this default.")
     ap.add_argument("--base-set",
-                    default="data_paclo/owl2bench-1-el-class_names/baseSet",
+                    default="data/paclo/owl2bench-1-el-class_names/baseSet",
                     help="Class names, one IRI per line.")
     ap.add_argument("--config",
                     default="src/main/java/org/configurations/experiments/"

@@ -1,5 +1,5 @@
 ontologies:
-  - "data_paclo/owl2bench-1-el-class_names_exists_thing/expertOntology.owl"
+  - "data/paclo/owl2bench-1-el-class_names_exists_thing/expertOntology.owl"
 # PAC epsilon and delta: they size the sample budget every sampler draws against.
 epsilon: 0.01
 delta: 0.1
