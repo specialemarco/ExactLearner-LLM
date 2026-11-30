@@ -36,6 +36,7 @@ public final class PromptPreset {
             "nlp-simple",          new Spec("nlp-simple",          "nlp",           SIMPLE_SYSTEM),
             "nlp-nofalse",         new Spec("nlp-nofalse",         "nlp",           NOFALSE_SYSTEM),
             "nlp-statement",       new Spec("nlp-statement",       "nlp-statement", ADVANCED_SYSTEM),
+            "nlp-statement2",      new Spec("nlp-statement2",      "nlp-statement2", ADVANCED_SYSTEM),
             "manchester-advanced", new Spec("manchester-advanced", "manchester",    ADVANCED_SYSTEM),
             "manchester-simple",   new Spec("manchester-simple",   "manchester",    SIMPLE_SYSTEM)
     );

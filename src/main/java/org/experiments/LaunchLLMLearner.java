@@ -666,10 +666,10 @@ public class LaunchLLMLearner extends LaunchLearner {
             case "manchester" ->
                     llmQueryEngineForT = new LLMEngine(groundTruthOntology, myManager, workloadManager,
                             new OWLParser(groundTruthOntology), new AxiomSimplifier(elQueryEngineForH, conceptRelation));
-            case "nlp", "nlp-statement" ->
+            case "nlp", "nlp-statement", "nlp-statement2" ->
                     llmQueryEngineForT = new NLPLLMEngine(groundTruthOntology, myManager, workloadManager,
                             new OWLParser(groundTruthOntology), new AxiomSimplifier(elQueryEngineForH, conceptRelation),
-                            queryFormat.equals("nlp-statement"));
+                            NLPLLMEngine.wordingFor(queryFormat));
             default -> throw new IllegalStateException("Unexpected value: " + queryFormat);
         }
     }

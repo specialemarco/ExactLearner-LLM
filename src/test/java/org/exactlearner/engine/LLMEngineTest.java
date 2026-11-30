@@ -96,4 +96,36 @@ public class LLMEngineTest {
         assertThat(NLPLLMEngine.asStatement("Car", "something that hasPart some Wheel"),
                 is("Every Car is something that hasPart some Wheel."));
     }
+
+    // Class pairs must stay byte-identical to nlp-statement: same cache entries, same precomputation.
+    @Test
+    public void testStatement2MatchesStatementOnClassPairs() {
+        assertThat(NLPLLMEngine.statement2("Student SubClassOf Person"), is(NLPLLMEngine.asStatement("Student", "Person")));
+        assertThat(NLPLLMEngine.statement2("Lecturer SubClassOf Employee"), is("Every Lecturer is an Employee."));
+        assertThat(NLPLLMEngine.statement2("Music SubClassOf Thing"), is(NLPLLMEngine.asStatement("Music", "Thing")));
+    }
+
+    @Test
+    public void testStatement2ComplexWording() {
+        assertThat(NLPLLMEngine.statement2("Thing SubClassOf hasFaculty some (Man and Specification)"),
+                is("Everything without exception is something that has faculty something that is at the same time a Man and a Specification."));
+        assertThat(NLPLLMEngine.statement2("takesCourse some Thing SubClassOf Course"),
+                is("Everything that takes course something is a Course."));
+        assertThat(NLPLLMEngine.statement2("Car SubClassOf hasPart some Wheel"),
+                is("Every Car is something that has part some Wheel."));
+        assertThat(NLPLLMEngine.statement2("Student and UGCourse SubClassOf UGStudent"),
+                is("Everything that is at the same time a Student and an UGCourse is an UGStudent."));
+        // v1 split this on the first " and ", inside the parentheses.
+        assertThat(NLPLLMEngine.statement2("(likes some (Sports and Game)) and Man SubClassOf SportsFan"),
+                is("Everything that is a Man, and that likes something that is at the same time a Sports and a Game is a SportsFan."));
+        assertThat(NLPLLMEngine.statement2("Thing SubClassOf (hasHead some Thing) and (isPartOf some (A and B and C))"),
+                is("Everything without exception is something that has head something, and that is part of something that is at the same time an A, a B and a C."));
+    }
+
+    @Test
+    public void testRoleWords() {
+        assertThat(NLPLLMEngine.role("hasUndergraduateDegreeFrom"), is("has undergraduate degree from"));
+        assertThat(NLPLLMEngine.role("hasUGProgram"), is("has UG program"));
+        assertThat(NLPLLMEngine.role("likes"), is("likes"));
+    }
 }

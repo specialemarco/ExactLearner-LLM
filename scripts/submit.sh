@@ -17,7 +17,7 @@
 #   epsilon=<E>                 override PAC epsilon (0 < E < 1) without copying YAML
 #   delta=<D>                   override PAC delta (0 < D < 1) without copying YAML
 #   prompt=<preset>             override system prompt & queryFormat: nlp-advanced,
-#                               nlp-simple, nlp-nofalse, nlp-statement,
+#                               nlp-simple, nlp-nofalse, nlp-statement, nlp-statement2,
 #                               manchester-advanced, manchester-simple
 #
 #   precomp=false|true|reuse|only
@@ -103,7 +103,7 @@ for arg in "$@"; do
     delta=*)                        [[ "$value" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$value" 'BEGIN { exit !(v + 0 > 0 && v + 0 < 1) }' \
                                       || die "delta=$value must be strictly between 0 and 1"
                                     export EXACTLEARNER_DELTA="$value" ;;
-    prompt=nlp-advanced|prompt=nlp-simple|prompt=nlp-nofalse|prompt=nlp-statement|prompt=manchester-advanced|prompt=manchester-simple)
+    prompt=nlp-advanced|prompt=nlp-simple|prompt=nlp-nofalse|prompt=nlp-statement|prompt=nlp-statement2|prompt=manchester-advanced|prompt=manchester-simple)
                                     export EXACTLEARNER_PROMPT="$value" ;;
     *) die "bad parameter: $arg" ;;
   esac
