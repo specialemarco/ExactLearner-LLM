@@ -22,10 +22,6 @@ results.sqlite3
 data/ontologies/new/
 .ipynb_checkpoints/
 nohup.out
-__pychache__
-cache.sqlite3
-results.sqlite
-results.sqlite3
 results/*.txt
 results/
 
@@ -129,7 +125,6 @@ nb-configuration.xml
 *.md
 logs/
 cp.txt
-.ipynb_checkpoints/
 .vscode*
 .venv*
 .github*
@@ -144,8 +139,3 @@ figures/
 
 # Olivia specific files
 apptainer*
-
-# Generated run indices (rebuilt by analysis/index_runs.py)
-analysis/runs.sqlite
-analysis/runs.csv
-analysis/runs.parquet
