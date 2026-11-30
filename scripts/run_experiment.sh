@@ -62,11 +62,15 @@ fi
 # How often a thinking model ran out of budget, for this job's model calls (cached
 # answers are not asked again). Read live before the server stops; the status file,
 # at most one heartbeat old, if the server is already gone.
+JOB_STARTED=$(date +%s)
+SERVER_STATS_JSON=""
+
 report_answers() {
   local payload
   payload=$(curl -s -m 10 --noproxy '*' "http://localhost:${PORT:-0}/health" 2>/dev/null)
   [[ "$payload" == *'"requests"'* ]] || payload=$(cat "${STATUS_FILE:-/nonexistent}" 2>/dev/null)
   [[ "$payload" == *'"requests"'* ]] || return 0
+  SERVER_STATS_JSON="$payload"
   python3 -c '
 import json, sys
 s, budget = json.loads(sys.argv[1]), sys.argv[2]
@@ -79,9 +83,74 @@ print("LLM answers this job : %d | thinking cut at %s tokens, answer forced: %s"
 ' "$payload" "${MAX_NEW_TOKENS:-?}" 2>/dev/null || true
 }
 
+finalize_summary() {
+  local exit_status="$1"
+  local cfg_path="${2:-}"
+  [[ -n "${EXACTLEARNER_SUMMARY_FILE:-}" ]] || return 0
+  python3 -c '
+import datetime as dt, json, os, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+exit_code = int(sys.argv[2])
+killed = sys.argv[3] == "1"
+wall_s = int(sys.argv[4])
+server_raw = sys.argv[5]
+max_new = sys.argv[6]
+cfg_path = sys.argv[7]
+data = {}
+if path.is_file():
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        data = {}
+data.setdefault("schema_version", 1)
+data.setdefault("job_id", os.environ.get("SLURM_JOB_ID"))
+data.setdefault("model", os.environ.get("EXACTLEARNER_MODEL"))
+data.setdefault("arm", os.environ.get("EXACTLEARNER_ARM"))
+data.setdefault("config", pathlib.Path(cfg_path).stem if cfg_path else None)
+data.setdefault("code_version", os.environ.get("EXACTLEARNER_CODE_VERSION"))
+data.setdefault("run_tag", os.environ.get("EXACTLEARNER_RUN_TAG"))
+data["exit_code"] = exit_code
+data["wall_seconds"] = wall_s
+if os.environ.get("GPU_NAMES"):
+    data["gpus"] = os.environ["GPU_NAMES"]
+if os.environ.get("VERSIONS"):
+    data["software"] = os.environ["VERSIONS"]
+if server_raw:
+    try:
+        s = json.loads(server_raw)
+        n = s.get("requests", 0)
+        toks = s.get("tokens")
+        data["llm_server"] = {
+            "requests": n,
+            "truncated": s.get("truncated", 0),
+            "unparsed": s.get("unparsed", 0),
+            "tokens": toks,
+            "avg_tokens": round(toks / n, 1) if n and toks is not None else None,
+            "max_new_tokens": int(max_new) if max_new.isdigit() else None,
+        }
+    except Exception:
+        pass
+cur = data.get("status")
+if cur != "done":
+    if killed:
+        data["status"] = "walltime"
+    elif exit_code != 0:
+        data["status"] = "failed"
+    elif not cur:
+        data["status"] = "done"
+data["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+tmp.write_text(json.dumps(data, indent=2) + "\n")
+tmp.replace(path)
+' "$EXACTLEARNER_SUMMARY_FILE" "$exit_status" "${KILLED:-0}" "$(( $(date +%s) - JOB_STARTED ))" \
+    "$SERVER_STATS_JSON" "${MAX_NEW_TOKENS:-}" "$cfg_path" 2>/dev/null || true
+}
+
 on_exit() {
   local status=$? how=finished
   if declare -F cleanup_server >/dev/null; then report_answers; cleanup_server; fi
+  finalize_summary "$status" "$1"
   rm -rf "${JOB_CLASSES:-/nonexistent}"
   if [[ $status -ne 0 && -s "${SERVER_LOG:-}" ]]; then
     echo "----- last 30 lines of $SERVER_LOG -----"
@@ -100,6 +169,7 @@ trap 'KILLED=1; exit 143' TERM INT
 CONFIG="$1"
 LOG_DIR="$EXACTLEARNER_LOG_DIR"
 REPO_DIR="$PWD"
+export EXACTLEARNER_SUMMARY_FILE="$REPO_DIR/$LOG_DIR/summary-${SLURM_JOB_ID:-local}.json"
 MODEL_PATH="${MODEL_ROOT%/}/$MODEL_DIR"
 SERVER_READY_TIMEOUT="${SERVER_READY_TIMEOUT:-5400}"   # a cold 32B load can take over 30 min
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-4096}"
@@ -184,6 +254,7 @@ if command -v git >/dev/null && git rev-parse --git-dir >/dev/null 2>&1; then
   CODE_VERSION=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
   git diff --quiet -- src scripts pom.xml 2>/dev/null || CODE_VERSION="${CODE_VERSION}+dirty"
 fi
+export EXACTLEARNER_CODE_VERSION="$CODE_VERSION"
 
 #------------------------- GPU Check -------------------------------------------------
 
@@ -242,7 +313,10 @@ echo "Java classes        : built $CLASSES_BUILT, copied to $JOB_CLASSES"
 echo "Code version        : $CODE_VERSION"
 echo "GPUs                : $GPU_NAMES (tensor parallel $TENSOR_PARALLEL)"
 echo "Software            : $VERSIONS"
+export VERSIONS
+export GPU_NAMES
 echo "Server              : port $PORT, log $SERVER_LOG"
+echo "Summary             : $EXACTLEARNER_SUMMARY_FILE"
 echo "$BANNER"
 
 curl -s -o /dev/null -d "Experiment started: $MODEL_NAME" https://ntfy.sh/exact-llm || true

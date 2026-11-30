@@ -45,24 +45,26 @@ PAPER_SEEDS = range(0, 11)
 # Seeds 11-13 are the budget experiment's (section 5 of the notebook).
 BUDGET_SEEDS = (11, 12, 13)
 
-# Job id -> why its run is left out of every table. Kept here, not by deleting the
-# log, which the next `scripts/sync.sh olivia pull` would bring back.
-# "Lossy resume": resumed from a Manchester checkpoint written before 2026-10-26,
-# which had dropped most GCIs, so the run went on from a fraction of its hypothesis.
-EXCLUDED_JOBS = {
-    "2424865": "deepseekQwen-1.5b C1 seed 0 on the warm shared cache; rerun cold as 2426157",
-    "4128469": "lossy resume: deepseek-r1-32b C2 weighted seed 0, 322 CEs -> 88 axioms",
-    "4264450": "lossy resume: mistral C2 eps0.002 paclo-cap200000 seed 1, 237 CEs -> 79 axioms",
-    "2429808": "lossy resume: deepseekQwen-1.5b C3 eps0.1 seed 0, 116 CEs -> 92 axioms",
-    "4351180": "lossy resume: mistral C3 eps0.01 weighted paclo-refreshfail seed 13, 95 CEs -> 54 axioms",
-    "4351181": "lossy resume: mistral C3 eps0.005 weighted paclo-refreshce seed 11, 34 CEs -> 24 axioms",
-    "4351182": "lossy resume: mistral C3 eps0.005 weighted paclo-refreshfail seed 11, 52 CEs -> 36 axioms",
-    "4351183": "lossy resume: mistral C3 eps0.005 weighted paclo-refreshfail seed 13, 81 CEs -> 55 axioms",
-    # Olivia control for table 4's eps 0.2 Global row (Fox, seeds 11-13); same folder and seeds.
-    "2702342": "Olivia control, mistral C2 eps0.2 global seed 11; died at 4 CEs on SQLITE_CORRUPT",
-    "2702343": "Olivia control, mistral C2 eps0.2 global seed 12",
-    "2702344": "Olivia control, mistral C2 eps0.2 global seed 13",
-}
+EXCLUSIONS_FILE = Path(__file__).resolve().parent / "exclusions.yml"
+
+
+def load_exclusions(path=EXCLUSIONS_FILE):
+    """Load job_id -> reason mapping from analysis/exclusions.yml (stdlib-only YAML subset)."""
+    if not path.is_file():
+        return {}
+    out = {}
+    for raw in path.read_text(errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        out[k.strip().strip('"').strip("'")] = v.strip().strip('"').strip("'")
+    return out
+
+
+# Job id -> why its run is left out of every table. Maintained in analysis/exclusions.yml
+# (never delete bad logs, which `scripts/sync.sh pull` would restore).
+EXCLUDED_JOBS = load_exclusions()
 
 QUALITY = ["Macro precision", "Macro recall", "Micro precision", "Micro recall"]
 COST = ["counterexamples", "Total membership queries", "Total time (ms)"]

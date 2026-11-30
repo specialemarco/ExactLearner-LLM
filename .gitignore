@@ -144,3 +144,8 @@ figures/
 
 # Olivia specific files
 apptainer*
+
+# Generated run indices (rebuilt by analysis/index_runs.py)
+analysis/runs.sqlite
+analysis/runs.csv
+analysis/runs.parquet

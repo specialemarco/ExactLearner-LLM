@@ -1,0 +1,19 @@
+# Slurm job IDs excluded from all tables, plots, and run indices.
+# Never delete bad logs (scripts/sync.sh pull would restore them) — record them here instead.
+#
+# "Lossy resume": resumed from a Manchester checkpoint written before 2026-10-26,
+# which had dropped most GCIs, so the run went on from a fraction of its hypothesis.
+
+"2424865": "deepseekQwen-1.5b C1 seed 0 on the warm shared cache; rerun cold as 2426157"
+"4128469": "lossy resume: deepseek-r1-32b C2 weighted seed 0, 322 CEs -> 88 axioms"
+"4264450": "lossy resume: mistral C2 eps0.002 paclo-cap200000 seed 1, 237 CEs -> 79 axioms"
+"2429808": "lossy resume: deepseekQwen-1.5b C3 eps0.1 seed 0, 116 CEs -> 92 axioms"
+"4351180": "lossy resume: mistral C3 eps0.01 weighted paclo-refreshfail seed 13, 95 CEs -> 54 axioms"
+"4351181": "lossy resume: mistral C3 eps0.005 weighted paclo-refreshce seed 11, 34 CEs -> 24 axioms"
+"4351182": "lossy resume: mistral C3 eps0.005 weighted paclo-refreshfail seed 11, 52 CEs -> 36 axioms"
+"4351183": "lossy resume: mistral C3 eps0.005 weighted paclo-refreshfail seed 13, 81 CEs -> 55 axioms"
+
+# Olivia control for table 4's eps 0.2 Global row (Fox, seeds 11-13); same folder and seeds.
+"2702342": "Olivia control, mistral C2 eps0.2 global seed 11; died at 4 CEs on SQLITE_CORRUPT"
+"2702343": "Olivia control, mistral C2 eps0.2 global seed 12"
+"2702344": "Olivia control, mistral C2 eps0.2 global seed 13"

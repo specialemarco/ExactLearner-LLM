@@ -55,6 +55,17 @@ import java.util.stream.Collectors;
  */
 public class Evaluation {
 
+    /** Structured snapshot of the metrics printed by evaluate(). */
+    public record Result(
+            Double macroPrecision,
+            Double macroRecall,
+            Double microPrecision,
+            Double microRecall,
+            int classesWithInstances,
+            int classesWithoutInstances,
+            long evaluationTimeMs) {
+    }
+
     /**
      * @param resultOntology         the learned hypothesis ontology (TBox only)
      * @param expertReasoner         reasoner built on the ground-truth ontology (with its own ABox)
@@ -62,7 +73,7 @@ public class Evaluation {
      * @param initialOntologyReasoner reasoner on the initial ontology (with ABox injected); used
      *                                only to print asserted instance counts, not in the P/R formulas
      */
-    public void evaluate(OWLOntology resultOntology, OWLReasoner expertReasoner, Set<OWLClassExpression> baseSet, OWLReasoner initialOntologyReasoner) {
+    public Result evaluate(OWLOntology resultOntology, OWLReasoner expertReasoner, Set<OWLClassExpression> baseSet, OWLReasoner initialOntologyReasoner) {
         Instant start = Instant.now();
 
         OWLOntologyManager manager = resultOntology.getOWLOntologyManager();
@@ -166,23 +177,37 @@ public class Evaluation {
             }
         }
         System.out.println("Classes with inferred instances: " + counter + '\n');
+        Double macroPrecision = null;
+        Double macroRecall = null;
+        Double microPrecision = null;
+        Double microRecall = null;
         if (counter > 0) {
             // Macro: simple average of per-concept precision/recall
             // (every concept counts equally regardless of instance count).
-            System.out.println("Macro precision: " + (sum_of_precisions / counter));
-            System.out.println("Macro recall: " + (sum_of_recalls / counter) + '\n');
+            float macroP = sum_of_precisions / counter;
+            float macroR = sum_of_recalls / counter;
+            macroPrecision = (double) macroP;
+            macroRecall = (double) macroR;
+            System.out.println("Macro precision: " + macroP);
+            System.out.println("Macro recall: " + macroR + '\n');
             // Micro: aggregated over all individual-level decisions
             // (concepts with more instances have proportionally more
             // influence on the score).
-            System.out.println("Micro precision: " + ((float) allShared / allInferredResult));
+            float microP = (float) allShared / allInferredResult;
+            float microR = (float) allShared / allInferred;
+            microPrecision = Double.isFinite(microP) ? (double) microP : null;
+            microRecall = Double.isFinite(microR) ? (double) microR : null;
+            System.out.println("Micro precision: " + microP);
             System.out.println("= " + allShared + "/" + allInferredResult);
-            System.out.println("Micro recall: " + ((float) allShared / allInferred));
+            System.out.println("Micro recall: " + microR);
             System.out.println("= " + allShared + "/" + allInferred + '\n');
         }
-        System.out.println("Classes without inferred instances: " + (baseSet.size() - counter) + '\n');
+        int classesWithout = baseSet.size() - counter;
+        System.out.println("Classes without inferred instances: " + classesWithout + '\n');
 
         finish = Instant.now();
         timeElapsed = Duration.between(start, finish).toMillis();
         System.out.println("Evaluation time: " + timeElapsed + " ms");
+        return new Result(macroPrecision, macroRecall, microPrecision, microRecall, counter, classesWithout, timeElapsed);
     }
 }

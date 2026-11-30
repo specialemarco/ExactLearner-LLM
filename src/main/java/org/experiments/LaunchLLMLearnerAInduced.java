@@ -284,6 +284,7 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
             initAboxSampler();
             if (aboxSampler == null) {
                 System.out.println("A-induced setup not available for this ontology \u2014 falling back to uniform PAC");
+                runSummary.put("fallback_uniform_pac", true).flush();
                 return super.getCounterExample(pac);
             }
         }
@@ -492,10 +493,10 @@ public class LaunchLLMLearnerAInduced extends LaunchLLMLearner {
      * printing, since both calls arrive here.
      */
     @Override
-    protected void evaluateWithBaris(String phase) throws Exception {
+    protected org.evaluation.Evaluation.Result evaluateWithBaris(String phase) throws Exception {
         System.out.println("Counterexamples found during this run: " + counterExampleCount);
         System.out.println("Candidates the hypothesis already entailed: " + hEntailedCandidates
                 + " of " + examinedThisJob + " examined in this job");
-        super.evaluateWithBaris(phase);
+        return super.evaluateWithBaris(phase);
     }
 }

@@ -167,6 +167,7 @@ fi
 
 #------------------------- Log Folder ------------------------------------------------
 
+export EXACTLEARNER_ARM="$ARM"
 export EXACTLEARNER_LOG_DIR="logs/$MODEL_NAME/$ARM/$(basename "$CONFIG" .yml)"
 mkdir -p "$EXACTLEARNER_LOG_DIR"   # sbatch does not create it, and the job fails at launch
 

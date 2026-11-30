@@ -65,6 +65,9 @@ public class LaunchLLMLearner extends LaunchLearner {
     private volatile int runCounterExamples = 0;
     private volatile String runPhase = "starting";
     private boolean pacloDatasetLoaded;
+    protected final RunSummary runSummary = RunSummary.fromEnv();
+    private String currentConfigFile = null;
+    private String currentOntologyPath = null;
     // Protected rather than private so LaunchLLMLearnerAInduced can accumulate
     // into them from its own runLearner override (see isPrecomputationEnabled).
     protected double totalCE = 0;
@@ -431,7 +434,10 @@ public class LaunchLLMLearner extends LaunchLearner {
             return;
         }
         try {
-            evaluateWithBaris(phase);
+            Evaluation.Result res = evaluateWithBaris(phase);
+            if (res != null) {
+                runSummary.setMetrics("after precomputation".equals(phase) ? "precomp_metrics" : "metrics", res);
+            }
         } catch (Exception ex) {
             System.out.println("Error during evaluateWithBaris (" + phase + "): " + ex.getMessage());
         }
@@ -440,6 +446,56 @@ public class LaunchLLMLearner extends LaunchLearner {
     /** Post-run hook; by default the optional Baris evaluation. */
     protected void afterLearningExperiment() {
         evaluateIfRequested("after learning");
+    }
+
+    private void initRunSummary(String ontology, String model) {
+        if (!runSummary.isEnabled()) {
+            return;
+        }
+        String cfgName = currentConfigFile == null ? null : new File(currentConfigFile).getName().replaceFirst("\\.yml$", "");
+        String baseTag = PacloDataset.baseSetTag(ontology);
+        String baseset = baseTag.isEmpty() ? null : baseTag.toUpperCase(Locale.ROOT);
+        String prompt = cfgName == null ? null : cfgName.replaceFirst("^c[0-9]+-", "").replaceFirst("-eps[0-9.]+(-delta[0-9.]+)?$", "");
+        runSummary.put("job_id", System.getenv("SLURM_JOB_ID"))
+                .put("code_version", System.getenv(RunSummary.CODE_VERSION_ENV))
+                .put("config", cfgName)
+                .put("config_path", currentConfigFile)
+                .put("ontology", ontology)
+                .put("baseset", baseset)
+                .put("prompt", prompt)
+                .put("model", model)
+                .put("arm", System.getenv(RunSummary.ARM_ENV))
+                .put("run_tag", System.getenv("EXACTLEARNER_RUN_TAG"))
+                .put("sampler", samplerArm().name().toLowerCase(Locale.ROOT))
+                .put("precomp", isPrecomputationEnabled())
+                .put("precomp_reuse", precomputationReuse())
+                .put("precomp_only", isPrecomputationOnly())
+                .put("budget_mode", Pac.budgetModeFromEnv().name().toLowerCase(Locale.ROOT))
+                .put("refresh", samplerRefresh().name().toLowerCase(Locale.ROOT))
+                .put("max_samples", Pac.sampleCapFromEnv())
+                .put("seed", seed())
+                .put("epsilon", epsilon)
+                .put("delta", delta)
+                .put("temperature", System.getenv("EXACTLEARNER_TEMPERATURE"))
+                .put("system_in_user", "true".equalsIgnoreCase(System.getenv("EXACTLEARNER_SYSTEM_IN_USER")))
+                .put("resume", "true".equalsIgnoreCase(System.getenv(RESUME_ENV)))
+                .put("query_format", queryFormat)
+                .put("cache_path", cachePath())
+                .put("cache_existed", CACHE_EXISTED)
+                .put("fallback_uniform_pac", false)
+                .setStatus("running")
+                .flush();
+    }
+
+    private void updateRunSummaryProgress(int counterExamples, long samples) {
+        if (!runSummary.isEnabled()) {
+            return;
+        }
+        runSummary.put("counterexamples", counterExamples)
+                .put("axioms", hypothesisOntology == null ? 0 : hypothesisOntology.getLogicalAxiomCount())
+                .put("samples_examined", samples)
+                .put("membership_queries", myMetrics.getMembCount())
+                .put("equivalence_queries", myMetrics.getEquivCount());
     }
 
     /**
@@ -456,10 +512,12 @@ public class LaunchLLMLearner extends LaunchLearner {
 
     public void run(String[] args) {
         String configurationFile = args[0];
+        this.currentConfigFile = configurationFile;
         parseExperimentArgs(args);
         loadConfiguration(configurationFile);
         try {
             for (String ontology : ontologies) {
+                this.currentOntologyPath = ontology;
                 System.out.println("\nRunning experiment" + experimentLabel() + " for " + ontology);
                 for (String model : models) {
                     System.out.println("\nRunning experiment for " + model + "\n");
@@ -474,6 +532,9 @@ public class LaunchLLMLearner extends LaunchLearner {
                     beforeModelRun();
                     runLearningExperiment(args, hypothesisSizes.get(ontologies.indexOf(ontology)), model);
                     afterLearningExperiment();
+                    if (runSummary.isEnabled()) {
+                        runSummary.setStatus("done").flush();
+                    }
                     cleaningUp();
                 }
                 System.out.println("\nFinished experiment for " + ontology + "\n");
@@ -481,6 +542,9 @@ public class LaunchLLMLearner extends LaunchLearner {
         } catch (Throwable e) {
             e.printStackTrace();
             System.out.println("error" + e);
+            if (runSummary.isEnabled()) {
+                runSummary.setStatus("failed").put("error", e.toString()).flush();
+            }
         }
         if (shouldPrintAverageStats()) {
             printAverageStats();
@@ -497,23 +561,23 @@ public class LaunchLLMLearner extends LaunchLearner {
      * existential-restriction concepts in the C2/C3 baseSets are not classified
      * correctly without them.
      */
-    protected void evaluateWithBaris() throws Exception {
-        evaluateWithBaris("after learning");
+    protected Evaluation.Result evaluateWithBaris() throws Exception {
+        return evaluateWithBaris("after learning");
     }
 
     /** `phase` goes in the banner: two evaluations in one log are otherwise indistinguishable. */
-    protected void evaluateWithBaris(String phase) throws Exception {
+    protected Evaluation.Result evaluateWithBaris(String phase) throws Exception {
         PacloDataset dataset = pacloDataset();
         if (dataset == null) {
             System.out.println("Baris evaluation unavailable: initialOntology.owl or baseSet not found beside " + targetFile);
-            return;
+            return null;
         }
         System.out.println("=== BARIS EVALUATION (Macro/Micro Precision/Recall) " + phase
                 + (experimentLabel().isEmpty() ? " \u2014 uniform PAC" : experimentLabel())
                 + ", hypothesis has "
                 + (hypothesisOntology == null ? 0 : hypothesisOntology.getLogicalAxiomCount())
                 + " logical axioms ===");
-        new Evaluation().evaluate(hypothesisOntology, expertReasoner(), dataset.baseSet(),
+        return new Evaluation().evaluate(hypothesisOntology, expertReasoner(), dataset.baseSet(),
                 dataset.initialReasoner());
     }
 
@@ -615,6 +679,7 @@ public class LaunchLLMLearner extends LaunchLearner {
     protected void runLearningExperiment(String[] args, int hypothesisSize, String model) throws Throwable {
         long timeStart = System.currentTimeMillis();
         learningStartMillis = timeStart;
+        initRunSummary(currentOntologyPath, model);
         prewarmPrecomputationCache(model);
         runLearner(hypothesisSize);
         long timeEnd = System.currentTimeMillis();
@@ -622,6 +687,10 @@ public class LaunchLLMLearner extends LaunchLearner {
         validation();
         printStats(timeStart, timeEnd, args, true,
                 targetFile, myMetrics, learner, oracle, conceptNumber, roleNumber, groundTruthOntology, hypothesisOntology);
+        if (runSummary.isEnabled()) {
+            updateRunSummaryProgress(runCounterExamples, providedSamples);
+            runSummary.put("total_time_ms", timeEnd - timeStart).flush();
+        }
         archiveTrajectory(hypoFile);
     }
 
@@ -923,14 +992,24 @@ public class LaunchLLMLearner extends LaunchLearner {
             // Both inside "Total time (ms)", so logged for taking back out: the
             // precomputation from the start of that span, pre-warm included.
             long precomputedAt = System.currentTimeMillis();
-            System.out.println("Precomputation time (ms): " + (precomputedAt - learningStartMillis));
+            long precompTimeMs = precomputedAt - learningStartMillis;
+            System.out.println("Precomputation time (ms): " + precompTimeMs);
             // Evaluated here as well as after the loop, so the two figures
             // separate what the exhaustive pass already knew from what the
             // sampling loop went on to add. Same evaluator, same ground truth;
             // only the hypothesis differs, because it is the one at this point.
             evaluateIfRequested("after precomputation");
-            System.out.println("Precomputation evaluation time (ms): "
-                    + (System.currentTimeMillis() - precomputedAt));
+            long precompEvalTimeMs = System.currentTimeMillis() - precomputedAt;
+            System.out.println("Precomputation evaluation time (ms): " + precompEvalTimeMs);
+            if (runSummary.isEnabled()) {
+                int precompClasses = learner.precomputationClassCount();
+                List<String> steps = learner.precomputationSteps();
+                runSummary.put("precomp_time_ms", precompTimeMs)
+                        .put("precomp_eval_time_ms", precompEvalTimeMs)
+                        .put("precomp_axioms", steps == null ? null : steps.size())
+                        .put("precomp_pairs", precompClasses > 0 ? precompClasses * (precompClasses - 1) : null)
+                        .flush();
+            }
             if (isPrecomputationOnly()) {
                 // The run still ends as a finished one: hypothesis saved, stats
                 // printed, and evaluated again (~4 s), which results_tables.py
@@ -981,13 +1060,27 @@ public class LaunchLLMLearner extends LaunchLearner {
                     + " and results are NOT comparable with global-budget runs.");
         }
         numberOfCounterExamples = restoreFromCheckpoint(pac);
+        providedSamples = (long) pac.getNumberOfProvidedSamples();
         // A walltime kill never reaches the end-of-run report. Slurm's TERM runs
         // this hook, which says where the run stopped: the sample count moves only
         // while searching, and a learning step can take over an hour.
         runCounterExamples = numberOfCounterExamples;
-        Thread stopReport = new Thread(() -> System.out.println("\nStopped at sample "
-                + (long) pac.getNumberOfProvidedSamples() + "/" + totalPacSamples
-                + ", counterexamples=" + runCounterExamples + ", " + runPhase + " wall=" + wallClock()));
+        if (runSummary.isEnabled()) {
+            runSummary.put("sample_budget", totalPacSamples)
+                    .put("resumed_counterexamples", numberOfCounterExamples);
+            updateRunSummaryProgress(numberOfCounterExamples, providedSamples);
+            runSummary.flush();
+        }
+        Thread stopReport = new Thread(() -> {
+            long stoppedSamples = (long) pac.getNumberOfProvidedSamples();
+            System.out.println("\nStopped at sample "
+                    + stoppedSamples + "/" + totalPacSamples
+                    + ", counterexamples=" + runCounterExamples + ", " + runPhase + " wall=" + wallClock());
+            if (runSummary.isEnabled()) {
+                updateRunSummaryProgress(runCounterExamples, stoppedSamples);
+                runSummary.setStatus("walltime").flush();
+            }
+        });
         Runtime.getRuntime().addShutdownHook(stopReport);
         while (true) {
             myMetrics.setEquivCount(myMetrics.getEquivCount() + 1);
@@ -1006,6 +1099,7 @@ public class LaunchLLMLearner extends LaunchLearner {
                 counterExample = getCounterExample(pac);
             }
             if (counterExample == null) {
+                providedSamples = (long) pac.getNumberOfProvidedSamples();
                 if (pac.sampleCapReached()) {
                     System.out.println("Sample cap reached (" + pac.getSampleCap() + " candidates, "
                             + Pac.SAMPLE_CAP_ENV + "), stopping.");
@@ -1048,6 +1142,10 @@ public class LaunchLLMLearner extends LaunchLearner {
                 refreshSampler(numberOfCounterExamples, "after counterexample " + numberOfCounterExamples);
             }
             checkpointHypothesis(numberOfCounterExamples);
+            if (runSummary.isEnabled()) {
+                updateRunSummaryProgress(numberOfCounterExamples, providedSamples);
+                runSummary.flush();
+            }
             System.out.println();   // one block per counterexample
         }
         try {
