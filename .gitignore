@@ -135,8 +135,6 @@ scripts/sync.sh
 
 # Per-run caches from cache=fresh; the shared one is listed above.
 cache-fresh-*.sqlite3
-figures/
-
 
 # Olivia specific files
 apptainer*
