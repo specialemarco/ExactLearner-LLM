@@ -50,6 +50,7 @@ _gen_seconds = 0.0
 _max_new_tokens = 512
 _temperature = 0.0
 _system_in_user = False
+_guided_choice = False
 _trace_file = None
 _started_at = time.time()
 _ready = False          # False until the warmup query has returned
@@ -422,13 +423,35 @@ RETRY_CAP = int(os.environ.get("EXACTLEARNER_RETRY_CAP", "512"))
 _reasoning_prompt = False
 
 
-def generate_batch(texts: list, max_new_tokens: int):
+def _make_sampling_params(max_new_tokens: int, constrain_tf: bool):
+    from vllm import SamplingParams
+
+    if not constrain_tf:
+        return SamplingParams(temperature=_temperature, max_tokens=max_new_tokens)
+
+    choices = ["True", "False"]
+    # vLLM 0.11+ (Olivia) uses StructuredOutputsParams; vLLM 0.8.x (Fox) uses GuidedDecodingParams.
+    try:
+        from vllm.sampling_params import StructuredOutputsParams
+        return SamplingParams(
+            temperature=_temperature,
+            max_tokens=max_new_tokens,
+            structured_outputs=StructuredOutputsParams(choice=choices),
+        )
+    except (ImportError, TypeError):
+        from vllm.sampling_params import GuidedDecodingParams
+        return SamplingParams(
+            temperature=_temperature,
+            max_tokens=max_new_tokens,
+            guided_decoding=GuidedDecodingParams(choice=choices),
+        )
+
+
+def generate_batch(texts: list, max_new_tokens: int, constrain_tf: bool = False):
     """Returns [(decoded_text, n_generated_tokens), ...]."""
 
     ids = [_tokenizer(t, add_special_tokens=False)["input_ids"] for t in texts]
-
-    from vllm import SamplingParams
-    params = SamplingParams(temperature=_temperature, max_tokens=max_new_tokens)
+    params = _make_sampling_params(max_new_tokens, constrain_tf)
 
     # No progress bars: one per batch was ~95% of a job log. The heartbeat
     # line reports throughput instead.
@@ -468,7 +491,7 @@ def reason_and_answer_batch(system: str, prompts: list, budget: int) -> list:
     Runs the model with a reasoning budget. Returns one _result per prompt.
     """
     texts = [build_inputs(system, p) for p in prompts]
-    results = generate_batch(texts, budget)
+    results = generate_batch(texts, budget, constrain_tf=_guided_choice and not _reasoning_prompt)
 
     out = [None] * len(results)
     forced_idx, forced_texts = [], []
@@ -486,7 +509,7 @@ def reason_and_answer_batch(system: str, prompts: list, budget: int) -> list:
 
     # Second pass, also batched, for everything that ran out of budget.
     if forced_texts:
-        forced = generate_batch(forced_texts, FORCE_ANSWER_TOKENS)
+        forced = generate_batch(forced_texts, FORCE_ANSWER_TOKENS, constrain_tf=_guided_choice)
         for slot, (tail, n_forced) in zip(forced_idx, forced):
             raw, n = results[slot]
             out[slot] = _result(raw, tail, n + n_forced, True, n >= budget)
@@ -723,6 +746,9 @@ def main():
     parser.add_argument("--heartbeat-seconds", type=int, default=30,
                         help="Interval for the progress line and the status "
                              "file. 0 disables both.")
+    parser.add_argument("--guided-choice", action="store_true",
+                        help="Constrain non-thinking (and forced-answer) outputs "
+                             "to ['True', 'False'] via vLLM guided decoding.")
     args = parser.parse_args()
 
     if not args.model:
@@ -730,9 +756,10 @@ def main():
                  "or set EXACTLEARNER_MODEL_PATH.")
 
     global _max_new_tokens, _temperature, _trace_file, _tokenizer, _status_file, _ready
-    global _reasoning_prompt, _system_in_user
+    global _reasoning_prompt, _system_in_user, _guided_choice
     _max_new_tokens = args.max_new_tokens
     _system_in_user = args.system_in_user
+    _guided_choice = args.guided_choice
     _temperature = args.temperature
     _trace_file = args.trace_file
     _status_file = args.status_file
@@ -765,6 +792,7 @@ def main():
 
     _reasoning_prompt = "<think>" in build_inputs("", "probe")
     print(f"Chat template opens a reasoning block: {_reasoning_prompt}", flush=True)
+    print(f"Guided choice (True/False): {_guided_choice}", flush=True)
 
     tp = args.tensor_parallel_size
     if tp is None:

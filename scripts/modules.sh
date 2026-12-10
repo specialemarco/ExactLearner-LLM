@@ -16,10 +16,10 @@ load_modules() {
 
     fox)
       if [[ "$purpose" == build ]]; then
-        module load Java/21.0.8 Maven/3.6.3
+        module load Java/21 Maven/3.6.3
         return
       fi
-      [[ "$purpose" == run ]] && module load Java/21.0.8
+      [[ "$purpose" == run ]] && module load Java/21
       # Only ec30 members can read this module tree; others set MODULE_TREE.
       module use -a "${MODULE_TREE:-/fp/projects01/ec30/software/easybuild/modules/all/}"
       module load nlpl-pytorch/2.6.0-foss-2024a-cuda-12.6.0-Python-3.12.3

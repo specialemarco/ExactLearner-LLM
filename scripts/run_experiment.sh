@@ -53,6 +53,9 @@ if awk -v t="$TEMPERATURE" 'BEGIN { exit !(t + 0 != 0) }'; then
 fi
 # Same reason: the cache key holds the system prompt, not where it was put.
 [[ "${EXACTLEARNER_SYSTEM_IN_USER:-false}" == true ]] && MODEL_NAME="$MODEL_NAME-sysuser"
+# Guided choice constrains logits to True/False; keep its cache and logs separate.
+GUIDED_CHOICE="${EXACTLEARNER_GUIDED_CHOICE:-${GUIDED_CHOICE:-false}}"
+[[ "$GUIDED_CHOICE" == true ]] && MODEL_NAME="$MODEL_NAME-guided"
 
 #------------------------- Notify and Clean Up on Exit -------------------------------
 
@@ -231,6 +234,10 @@ load_modules run
 # GPUs have been held for the load.
 command -v curl >/dev/null ||
   die "curl is not on PATH after module load; a ~/.bashrc that is a directory drops /usr/bin"
+unset JAVA_TOOL_OPTIONS
+command -v java >/dev/null || die "java is not on PATH after module load (check scripts/modules.sh)"
+JAVA_MAJOR=$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -n1)
+[[ "${JAVA_MAJOR:-0}" -ge 17 ]] || die "Java 17+ required, found '$(java -version 2>&1 | head -n1)' at $(command -v java)"
 [[ -f "$CONFIG" ]]      || die "no such config: $CONFIG"
 [[ -f cp.txt ]]         || die "cp.txt missing: mvn -o dependency:build-classpath -Dmdep.outputFile=cp.txt"
 [[ -d target/classes ]] || die "target/classes missing: mvn -o -DskipTests compile"
@@ -344,6 +351,9 @@ fi
 if [[ "${EXACTLEARNER_SYSTEM_IN_USER:-false}" == true ]]; then
   SERVER_ARGS+=(--system-in-user)
 fi
+if [[ "$GUIDED_CHOICE" == true ]]; then
+  SERVER_ARGS+=(--guided-choice)
+fi
 ( cd "$SERVER_CWD" && exec setsid python3 "$REPO_DIR/scripts/llm_server.py" "${SERVER_ARGS[@]}" ) \
   > "$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
@@ -390,6 +400,8 @@ find -L "$MODEL_PATH" -type f -exec touch -c {} + 2>/dev/null || true
 # server, so cap the GC threads or a pause stalls them all. Plain java: the pom
 # has no exec-maven-plugin, and compute nodes have no network to fetch it.
 echo "Starting learner at $(date), heap $JAVA_HEAP"
+# Fox compute nodes can inject JAVA_TOOL_OPTIONS=-XX:-UseBASE64Intrinsics, which Java 21 rejects.
+unset JAVA_TOOL_OPTIONS
 # UTF-8: counterexamples are logged with ⊑, which a C locale prints as ?.
 java -Xmx"$JAVA_HEAP" -XX:ParallelGCThreads=4 \
   -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 \

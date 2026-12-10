@@ -43,7 +43,7 @@ mvn -version     # confirm "Java version: 21.x"
 ```
 
 Otherwise export it yourself, e.g. `export JAVA_HOME=$(/usr/libexec/java_home -v 21)`
-on macOS, or `module load Java/21.0.8` on the cluster (`run_experiment.sh` already does).
+on macOS, or `module load Java/21` on the cluster (`run_experiment.sh` already does).
 
 The compiled bytecode targets **17**, not the build JDK, so `java -cp target/classes ...`
 works on any JVM from 17 up.

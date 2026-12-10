@@ -41,6 +41,8 @@
 #   temperature=0|<T>           sampling temperature; non-zero runs as <model>-t<T>
 #   sysprompt=system|user       user: the system prompt goes in the user turn (DeepSeek's
 #                               advice for R1); runs as <model>-sysuser
+#   guided=false|true           constrain non-thinking answers to True/False via vLLM guided
+#                               choice; runs as <model>-guided (model .env can default true)
 #
 # They reach the job as EXACTLEARNER_* variables, which sbatch passes on.
 
@@ -97,6 +99,7 @@ for arg in "$@"; do
     temperature=*)                  export EXACTLEARNER_TEMPERATURE="$value" ;;
     sysprompt=system)               ;;
     sysprompt=user)                 export EXACTLEARNER_SYSTEM_IN_USER=true ;;
+    guided=true|guided=false)       export EXACTLEARNER_GUIDED_CHOICE="$value" ;;
     epsilon=*)                      [[ "$value" =~ ^[0-9]*\.?[0-9]+$ ]] && awk -v v="$value" 'BEGIN { exit !(v + 0 > 0 && v + 0 < 1) }' \
                                       || die "epsilon=$value must be strictly between 0 and 1"
                                     export EXACTLEARNER_EPSILON="$value" ;;
@@ -155,6 +158,9 @@ if awk -v t="$TEMPERATURE" 'BEGIN { exit !(t + 0 != 0) }'; then
 fi
 # Same reason: the cache key holds the system prompt, not where it was put.
 [[ "${EXACTLEARNER_SYSTEM_IN_USER:-false}" == true ]] && MODEL_NAME="$MODEL_NAME-sysuser"
+# Guided choice constrains logits to True/False; keep its cache and logs separate.
+GUIDED_CHOICE="${EXACTLEARNER_GUIDED_CHOICE:-${GUIDED_CHOICE:-false}}"
+[[ "$GUIDED_CHOICE" == true ]] && MODEL_NAME="$MODEL_NAME-guided"
 
 #------------------------- Experiment Arm --------------------------------------------
 
